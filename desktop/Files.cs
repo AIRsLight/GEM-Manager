@@ -21,7 +21,7 @@ class Mod {
     internal ModInventory Inventory;
     public System.Windows.Media.Imaging.BitmapSource Cover;
     public DateTime? Updated;
-    public bool Packed;
+    public bool Packed,HasManifest;
     public string[] Requires=Array.Empty<string>();
     public bool Patch => Id.StartsWith("local/",StringComparison.Ordinal) && Files.PatchId.IsMatch(Id) && Root!=null && File.Exists(Path.Combine(Root,"gem-patch.json"));
 }
@@ -109,7 +109,8 @@ static class Files {
                         .Cast<Match>().Where(v=>v.Groups[1].Success).Select(v=>v.Groups[1].Value.Trim()).Where(v=>v!="").ToArray();
                     string res=Path.Combine(root,"resource");
                     m.Packed=Directory.EnumerateFiles(root,"*.pat").Any()||Directory.Exists(res)&&Walk(res).Any(Packages.IsPak);
-                    if(!m.Packed&&!Directory.Exists(res))m.Issue="missing resources";
+                    m.HasManifest=File.Exists(Path.Combine(root,"extensions","manifest.gem"));
+                    if(!m.Packed&&!Directory.Exists(res)&&!m.HasManifest)m.Issue="missing resources";
                 }catch(Exception){m.Issue="unreadable";}
                 mods[m.Id]=m;
             }

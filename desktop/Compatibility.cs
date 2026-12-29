@@ -11,7 +11,13 @@ namespace GEM {
 // Semantic rules consume the resolved file layer, not the syntax scanner or its parse cache.
 static class Compatibility {
     public static List<Finding> Check(string game,Review review,CancellationToken cancel){
-        var warnings=new List<Finding>();
+        var warnings=new List<Finding>(review.MissionFindings);
+        foreach(var e in review.Paths.Values.Where(e=>e.MacroNotes!=null)){
+            cancel.ThrowIfCancellationRequested();
+            warnings.Add(new Finding{Level=Severity.Warning,Group=T("宏冲突","Macro conflict"),Path=e.Key,Origin=e.Key,
+                RelatedMods=e.AllSources.Select(i=>review.Mods[i].Id).ToArray(),Owner=review.Chain(e),
+                Message=T("按优先级取舍：","Resolved by priority: ")+e.MacroNotes.Replace("\n"," · ")});
+        }
         if(!review.Paths.Keys.Any(PanelSlots.IsPanel))return warnings;
         try{
             using var packages=new PackageSession();
@@ -166,7 +172,7 @@ sealed class PanelSlots {
             if(!review.Paths.TryGetValue(path,out var entry))continue;
             if(!entry.Merged)continue;
             budget=8388608;
-            foreach(var i in entry.Providers){
+            foreach(var i in entry.ActiveProviders){
                 cancel.ThrowIfCancellationRequested();
                 foreach(var n in Rows(Parse(files.Read(review.Layers[i][path])))){
                     var b=ReadButton(n,path);if(b==null)continue;
@@ -194,9 +200,9 @@ sealed class PanelSlots {
                 if(!review.Paths.TryGetValue(b.Path,out var path))continue;
                 if(!path.Merged)contributors.Add(path.Last);
                 else if(authors.TryGetValue(b.Signature,out var sources))contributors.UnionWith(sources);
-                else contributors.UnionWith(path.Providers);
+                else contributors.UnionWith(path.AllSources);
             }
-            if(contributors.Count==0)contributors.UnionWith(review.Paths[key].Providers);
+            if(contributors.Count==0)contributors.UnionWith(review.Paths[key].AllSources);
             var mods=contributors.Select(i=>review.Mods[i]).ToArray();
             var cell=group.Key.Split(' ');
             int x=int.Parse(cell[0])+1,y=int.Parse(cell[1])+1;

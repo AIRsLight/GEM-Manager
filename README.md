@@ -28,7 +28,13 @@ When changing the mod list, the manager backs up `options.set` beside the origin
 
 - Indexes loose files and supported local archives, including PAK and PAT. Workshop metadata and dependency declarations are read locally; missing mods are not downloaded.
 - Compares supported GEM scripts against the installed game. Independent changes can be merged; conflicting edits may still follow load order. A missing base node is treated as a deletion.
+- Double-click the applied patch in the load order to inspect the files on disk. Long comparisons are paged; use F7 / Shift+F7 to move between changes. Heavily rewritten sections may be shown as grouped changes. This only affects the viewer, not the patch.
+- Merges unique macro calls by named parameter or fixed positional index, including construction actions. When a mod replaces a simple local call with literal records, the patch may contain expanded records. It does not execute mod code or evaluate dynamic directives.
+- Reports competing macro edits in the review log and checks for duplicate top-level definitions along literal include paths. New scripts under `resource/` stay native: use normal includes; when there is no stock copy, the highest-priority file wins intact.
+- **拓展 / EXT** in either list means the mod declares [manager extensions](docs/extensions.md) in `extensions/manifest.gem`. With merging enabled, these instructions can add, change or remove nodes, apply sparse fragments, create scripts and insert checked, deduplicated includes. With merging off, only native mod files take effect.
+- **Export extension…** saves the selected mod as a replacement folder or ZIP. The manager compares it with the installed game, recompiles the edits to verify them, and retains native files when conversion is unsafe. Enable the replacement **instead of** the source, with merging on. Select [Keep native fallback copies](docs/extensions.md#prefer_extension) for a dual-mode package: it also works natively, while the manager ignores the corresponding compatibility copies when merging. [Conditional patches](docs/extensions.md#when) are always authored by hand.
 - Reports declared version ranges, missing dependencies, syntax and reference issues, and potential action-button slot conflicts.
+- Merges supported stock-backed `.mi` mission records and leading menu includes, with warnings for competing edits and overlapping menu identifiers. Authors can [target installed missions by pattern](docs/extensions.md#mission) instead of shipping full copies. This does not renumber entities or guarantee the menus work together.
 
 Static analysis cannot guarantee compatibility. Review partial merges and test in game. Unsupported assets such as models and binary data retain native load-order behavior.
 

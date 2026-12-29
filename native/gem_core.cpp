@@ -65,21 +65,27 @@ static string key(const char* path) {
     return result;
 }
 
+struct MissionRule {uint32_t layer; string pattern,include;};
 struct Snapshot {
+    std::map<string,std::set<uint32_t>> nativeFallbacks;
+    std::map<uint32_t,std::pair<uint32_t,uint32_t>> conditions;
+    std::vector<MissionRule> missions;
     std::map<string, string> files;
+    std::map<string,std::set<uint32_t>> extensions;
+    std::map<string, string> macroNotes;
     std::set<string> partial, fallback;
     uint64_t id = 0;
     size_t bytes = 0;
 };
 struct GemStore {
     std::mutex lock;
+    string diagnostic;
     uint64_t requested = 0, ready = 0;
     std::shared_ptr<const Snapshot> active = std::make_shared<Snapshot>();
 };
 struct GemView { std::shared_ptr<const Snapshot> data; };
 struct GemBatch {
     std::shared_ptr<Snapshot> next = std::make_shared<Snapshot>();
-    std::set<string> registered;
     int error = GEM_OK;
 };
 
@@ -167,7 +173,6 @@ GemBatch* gem_begin() { try { return new GemBatch; } catch (...) { return nullpt
 void gem_discard(GemBatch* batch) { delete batch; }
 int gem_put(GemBatch* batch, const char* path, GemBytes script) {
     return update(batch, [&] {
-        if (!batch->registered.empty()) throw GEM_INVALID;
         add(*batch, key(path), text(script));
         return GEM_OK;
     });
@@ -225,6 +230,19 @@ int gem_decision(const GemView* view,const char* path) {
         auto k=key(path);
         if(view->data->fallback.count(k))return GEM_UNSUPPORTED;
         return view->data->partial.count(k)?GEM_PASS:GEM_OK;
+    } catch(GemStatus e){return e;}catch(...){return GEM_FAILED;}
+}
+
+int gem_macro_notes(const GemView* view,const char* path,GemBytes* out) {
+    if(!out)return GEM_INVALID;
+    *out={};
+    if(!view || !path)return GEM_INVALID;
+    try {
+        const auto& notes=view->data->macroNotes;
+        auto it=notes.find(key(path));
+        if(it==notes.end())return GEM_PASS;
+        *out={it->second.data(),static_cast<uint32_t>(it->second.size())};
+        return GEM_OK;
     } catch(GemStatus e){return e;}catch(...){return GEM_FAILED;}
 }
 
@@ -530,10 +548,12 @@ static GemStatus merge_tables(GemBatch& batch, const string& path, const GemByte
 int gem_merge(GemBatch* batch, const char* path, const GemBytes* stock,
               const GemBytes* layers, uint32_t count) {
     return update(batch, [&] {
-        if (!batch->registered.empty()) throw GEM_INVALID;
         string k = key(path);
         if (!layers || count == 0) throw GEM_INVALID;
         if (count > 64) throw GEM_LIMIT;
+        // New scripts have no common baseline. The game alone chooses their
+        // winner unless a separate extension declaration targets them.
+        if (!stock) return GEM_PASS;
         if (k == "set/registry/unit.reg" || k == "set/panel_control/right_emplacement.set") {
             bool mixed=false;
             try {
@@ -581,4 +601,5 @@ int gem_merge(GemBatch* batch, const char* path, const GemBytes* stock,
 
 #include "registration.inl"
 #include "runtime.inl"
+#include "export.inl"
 #include "script_view.inl"

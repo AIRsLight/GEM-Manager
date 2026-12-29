@@ -1,4 +1,4 @@
-// Keep action definitions/calls atomic and align individual grants by action name.
+// Align action calls by name, and individual skill grants by action name.
 namespace {
 constexpr SV actionsFile = "interface/action/fortify.set";
 constexpr SV skillsFile = "set/breed/presets/perks/skills.inc";
@@ -176,10 +176,18 @@ GemStatus mergeBuilding(GemBatch& batch, const string& path, const Providers& id
     Building merged = original, winner;
     std::set<Keys> seen(original.order.begin(),original.order.end());
     Rules actions;
+    sdl::Decisions flags;
+    std::map<Keys,std::vector<SV>> edits;
+    std::map<Keys,string> compiled;
+    auto site=[&](const Keys& key){
+        return skills ? "define "+key[0]+" / "+key[1] : key[0]+" "+key[1];
+    };
     for (size_t i = 0; i < ids.size(); ++i) {
         winner = buildingRows(text(docs.slices[i]),path);
-        for (auto& key : original.order)
-            if (!winner.rows.count(key)) merged.rows.erase(key);
+        for (auto& key : original.order)if (!winner.rows.count(key)){
+            if(edits.erase(key))flags.conflict(site(key));
+            merged.rows.erase(key);
+        }
         for (auto& key : winner.order) {
             auto& row = winner.rows.at(key);
             auto stock = original.rows.find(key);
@@ -187,17 +195,46 @@ GemStatus mergeBuilding(GemBatch& batch, const string& path, const Providers& id
             if (skills && key.size() == 3 && rules.count(key[2])) {
                 auto& variants = rules.at(key[2]);
                 auto variant = variants.find(ids[i]);
-                if (variant != variants.end() && variant->second != variants.rbegin()->second) continue;
+                if (variant != variants.end() && variant->second != variants.rbegin()->second){
+                    flags.conflict(site(key)+" / "+key[2]);
+                    continue;
+                }
             }
             if (!skills && key[0] == "action" && stock == original.rows.end())
                 actions[key[1]][ids[i]] = row.signature;
+            auto prev=merged.rows.find(key);
+            if(stock!=original.rows.end() && prev==merged.rows.end())flags.conflict(site(key));
+            if((skills || stock==original.rows.end()) && prev!=merged.rows.end() &&
+                (stock==original.rows.end() || prev->second.signature!=stock->second.signature) &&
+                prev->second.signature!=row.signature)flags.conflict(site(key));
+            if(stock!=original.rows.end())edits[key].push_back(row.raw);
             if (seen.insert(key).second) merged.order.push_back(key);
             merged.rows[key] = row;
         }
     }
+    // Borrow inputs only from the immutable documents, never from the previous
+    // merged row: a later mod may revert just one argument to the stock value.
+    unsigned budget=600000;
+    if(!skills)for(auto& [key,variants]:edits){
+        if(variants.size()<2)continue;
+        auto base=sdl::parse(original.rows.at(key).raw,budget);
+        std::vector<sdl::Block> bodies;
+        for(auto raw:variants)bodies.push_back(sdl::parse(raw,budget));
+        sdl::Versions versions;
+        for(auto& body:bodies)versions.push_back(&body.children.at(0));
+        sdl::Decisions local;
+        auto& output=compiled[key];
+        output=sdl::merge(base.children.at(0),versions,path,1,local);
+        if(local.partial && local.notes.empty())flags.conflict(site(key));
+        else flags.absorb(local);
+        Building verified;
+        verified.addRow(key,output);
+        merged.rows[key]=std::move(verified.rows.at(key));
+    }
     bool rewrite = !sameFields(merged.rows,winner.rows);
     if (rewrite) add(batch,path,emitBuilding(merged,path,docs.base));
     if (!skills) rules.swap(actions);
+    flags.commit(batch,path);
     return rewrite ? GEM_OK : GEM_PASS;
 }
 }

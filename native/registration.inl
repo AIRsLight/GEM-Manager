@@ -1,5 +1,4 @@
-// Registration is the last phase of a batch. Read through one host-provided
-// resource view; do not access the filesystem or execute any mod code.
+// Legacy construction placement and native entry checks.
 namespace {
 constexpr SV placementPath = "set/interaction_entity/construction/placement.inc";
 constexpr SV entityEntry = "set/interaction_entity/entity.set";
@@ -7,9 +6,6 @@ constexpr SV entityEntry = "set/interaction_entity/entity.set";
 SV entryTag(SV path) {
     if (path == entityEntry) return "entities";
     if (path == "set/interaction_terrain/effects.set") return "effects";
-    if (path == "set/vision/vision.set") return "visions";
-    if (path == "set/registry/unit.reg") return "units";
-    if (path == "set/panel_control/right_emplacement.set") return "panel_control";
     throw GEM_UNSUPPORTED;
 }
 
@@ -56,6 +52,7 @@ string normalized(SV data) {
     return result;
 }
 
+struct GemPlacement {GemBytes stock;const GemBytes* layers;uint32_t count;};
 string placement(const GemPlacement& p, Keys& requests) {
     if (!p.layers || p.count < 2) throw GEM_INVALID;
     if (p.count > 64) throw GEM_LIMIT;
@@ -90,10 +87,8 @@ struct Reference {
     bool nested;
 };
 
-// The offset is needed only for the entry, whose outer brace is not a nested scope.
 struct Document {
     std::vector<Reference> refs;
-    size_t close = 0;
 };
 
 Document scan(SV data, SV path, SV tag) {
@@ -117,7 +112,6 @@ Document scan(SV data, SV path, SV tag) {
         } else if (token == ")" || token == "}") {
             if (stack.empty()) {
                 if (tag.empty() || token != "}") throw GEM_UNSUPPORTED;
-                doc.close = lex.p - 1;
                 if (!lex.next().empty()) throw GEM_UNSUPPORTED;
                 return doc;
             }
@@ -184,68 +178,21 @@ struct Reach {
             if (!direct.count(name) || nested.count(name) || repeated.count(name)) throw GEM_UNSUPPORTED;
     }
 };
-} // namespace
-
-int gem_register(GemBatch* batch, const char* entry, const char* const* requests,
-                 uint32_t count, const GemPlacement* legacy, GemResolve resolve, void* context) {
-    return update(batch, [&] {
-        if (!resolve || (count && !requests) || (!count && !legacy)) throw GEM_INVALID;
-        if (count > 4096) throw GEM_LIMIT;
-        const string path = key(entry);
-        const SV tag = entryTag(path);
-        if (batch->registered.count(path)) throw GEM_DUPLICATE;
-        auto& snapshot = *batch->next;
-        Graph graph{snapshot, resolve, context, {}, 0, 0, {}};
-        Keys tracked, requested;
-        if (legacy) {
-            if (path != entityEntry || snapshot.files.count(string(placementPath))) throw GEM_INVALID;
-            graph.proposed = placement(*legacy, tracked);
-            tracked.push_back(string(placementPath));
-        }
-        for (uint32_t i = 0; i < count; ++i) {
-            if (!requests[i]) throw GEM_INVALID;
-            requested.push_back(includeName(requests[i], {}));
-        }
-        string root(graph.read(path));
-        Document doc = scan(root, path, tag);
+// Only the legacy placement rule needs a separate whole-file pass.
+int mergePlacement(GemBatch& batch,const GemPlacement& legacy,GemResolve resolve,void* context){
+    return update(&batch,[&] {
+        auto& snapshot=*batch.next;
+        Graph graph{snapshot,resolve,context,{},0,0,{}};
+        Keys tracked;
+        graph.proposed=placement(legacy,tracked);
+        tracked.push_back(string(placementPath));
+        string root(graph.read(string(entityEntry)));
         Reach initial;
-        initial.walk(graph, doc);
+        initial.walk(graph,scan(root,entityEntry,entryTag(entityEntry)));
         initial.validate(tracked);
-        string nl = root.find("\r\n") == string::npos ? "\n" : "\r\n";
-        string insert;
-        for (auto& name : lastOrder(requested)) {
-            tracked.push_back(name);
-            if (initial.direct.count(name)) continue;
-            insert += "\t(include \"/" + name + "\")" + nl;
-        }
-        if (!insert.empty()) {
-            if (!doc.close || root[doc.close-1] != '\n') insert.insert(0, nl);
-            if (root.size() + insert.size() > maxFile) throw GEM_LIMIT;
-            root.insert(doc.close, insert);
-            Reach final;
-            final.walk(graph, scan(root, path, tag));
-            final.validate(tracked);
-            for (auto& name : final.repeated)
-                if (!initial.repeated.count(name)) throw GEM_UNSUPPORTED;
-        } else initial.validate(tracked);
-
-        // No edits before both the entry and the proposed placement graph pass.
-        bool changed = false;
-        if (legacy && !graph.proposed.empty() &&
-            graph.proposed != text(legacy->layers[legacy->count-1])) {
-            add(*batch, string(placementPath), graph.proposed);
-            changed = true;
-        }
-        if (!insert.empty()) {
-            auto existing = snapshot.files.find(path);
-            if (existing != snapshot.files.end()) {
-                snapshot.bytes -= existing->second.size();
-                snapshot.files.erase(existing);
-            }
-            add(*batch, path, root);
-            changed = true;
-        }
-        batch->registered.insert(path);
-        return changed ? GEM_OK : GEM_PASS;
+        if(graph.proposed.empty()||graph.proposed==text(legacy.layers[legacy.count-1]))return GEM_PASS;
+        add(batch,string(placementPath),graph.proposed);
+        return GEM_OK;
     });
 }
+} // namespace

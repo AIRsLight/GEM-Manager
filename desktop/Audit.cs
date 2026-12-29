@@ -16,6 +16,7 @@ class Audit {
     }
     public class Doc {
         public readonly List<Ref> Uses=new List<Ref>();
+        public List<Ref> TopLevel;
         public readonly HashSet<string> Defines=new HashSet<string>();
         public int Line;
         public string Error;
@@ -24,6 +25,7 @@ class Audit {
         public char Left;
         public int Start,Count;
         public string Head,Arg;
+        public bool Directive;
     }
     static bool Texture(string s)=>s=="diffuse"||s=="bump"||s=="specular"||s=="normal"||s=="emissive";
     static string Resolve(string key,string name){
@@ -67,6 +69,12 @@ class Audit {
             if(c=='}'||c==')'){
                 if(depth==0||stack[depth-1].Left!=(c=='}'?'{':'(')){Fail(line,T("括号不匹配：","Unexpected delimiter: ")+c);break;}
                 var closed=stack[--depth];
+                if(!defsOnly&&depth==0&&closed.Directive&&closed.Arg!=null&&closed.Count>=2&&
+                    (closed.Head=="define"||closed.Count==2)&&closed.Arg.IndexOfAny(new[]{'%','*','?','$','<' ,'>'})<0){
+                    string value=closed.Head=="include"?Resolve(key,closed.Arg):closed.Arg;
+                    if(value.Length>0)(d.TopLevel??=new List<Ref>()).Add(
+                        new Ref{Kind=closed.Head,Value=value,File=key,Line=closed.Start});
+                }
                 if(closed.Left=='('&&closed.Count==1&&(closed.Head=="include"||closed.Head=="define"))
                     Fail(closed.Start,T("缺少参数：","Missing argument: ")+closed.Head);
                 continue;
@@ -90,6 +98,7 @@ class Audit {
             string v=text.Substring(start,i-start-(quoted?1:0)).Replace('\\','/').ToLowerInvariant();
             if(frame.Count==1){
                 frame.Head=v;
+                frame.Directive=!quoted&&frame.Left=='('&&(v=="include"||v=="define");
                 if(quoted&&frame.Left=='('&&(start<3||!char.IsLetterOrDigit(text[start-3])))Use("macro",v,at);
                 continue;
             }
@@ -113,6 +122,8 @@ class Audit {
     readonly Dictionary<string,byte[]> patch=new Dictionary<string,byte[]>();
     readonly HashSet<string> paths=new HashSet<string>(),names=new HashSet<string>(),definitions=new HashSet<string>();
     readonly Dictionary<string,List<Ref>> edges=new Dictionary<string,List<Ref>>();
+    readonly Dictionary<string,List<Ref>> topLevel=new Dictionary<string,List<Ref>>();
+    readonly Dictionary<string,HashSet<string>> originalNames=new Dictionary<string,HashSet<string>>();
     readonly Dictionary<string,string> removed=new Dictionary<string,string>();
     readonly List<Ref> refs=new List<Ref>(),stockCalls=new List<Ref>();
     readonly Dictionary<string,HashSet<string>> baseline=new Dictionary<string,HashSet<string>>();
@@ -167,10 +178,12 @@ class Audit {
     void Track(string path,Doc d,bool stock){
         if(stock&&current.ContainsKey(path)){
             baseline[path]=new HashSet<string>(d.Uses.Select(u=>u.Key));
+            if(d.TopLevel!=null)originalNames[path]=new HashSet<string>(d.TopLevel.Select(r=>r.Key));
             foreach(var name in d.Defines)removed[name]=path;
             return;
         }
         definitions.UnionWith(d.Defines);
+        if(d.TopLevel!=null&&d.Error==null)topLevel[path]=d.TopLevel;
         foreach(var u in d.Uses){
             if(u.Kind=="include"){
                 if(!edges.TryGetValue(path,out var list))edges.Add(path,list=new List<Ref>());
@@ -229,7 +242,47 @@ class Audit {
             ReadScript(session,k,source,true);
         }
     }
+    // Follow only unconditional, literal top-level includes. Definitions in
+    // unrelated roots or nested scopes do not share a visible namespace.
+    void CheckMacroScopes(){
+        bool Added(Ref r)=>current.ContainsKey(r.File)&&
+            (!originalNames.TryGetValue(r.File,out var before)||!before.Contains(r.Key));
+        var reported=new HashSet<string>();
+        int budget=1000000;
+        foreach(var root in topLevel.Where(p=>p.Value.Any(r=>r.Kind=="include")||
+            current.ContainsKey(p.Key)&&p.Value.Count>1)){
+            cancel.ThrowIfCancellationRequested();
+            var seen=new HashSet<string>();
+            var visible=new Dictionary<string,(Ref site,bool changed)>();
+            void Walk(string path,bool changed,int depth){
+                if(depth>64||!seen.Add(path)||!topLevel.TryGetValue(path,out var list))return;
+                foreach(var r in list){
+                    if(--budget<0)return;
+                    bool added=changed||Added(r);
+                    if(r.Kind=="include"){Walk(r.Value,added,depth+1);continue;}
+                    if(!visible.TryGetValue(r.Value,out var prev)){
+                        visible[r.Value]=(r,added);
+                        continue;
+                    }
+                    if(!added&&!prev.changed)continue;
+                    if(!reported.Add(prev.site.File+"\n"+r.File+"\n"+r.Value))continue;
+                    var target=added?r:prev.site;
+                    var other=added?prev.site:r;
+                    Add(Severity.Warning,T("宏重名","Duplicate macro"),
+                        r.Value+T(" · 同一引用链另有定义："," · Also defined in the same include tree: ")+
+                        other.File+":"+other.Line+" · "+root.Key,target.File,target.Line,
+                        origin:current.ContainsKey(target.File)?target.File:root.Key);
+                }
+            }
+            Walk(root.Key,false,0);
+            if(budget<0){
+                Add(Severity.Hint,"include",T("已达宏引用检查上限。","Macro scope scan limit reached."));
+                break;
+            }
+        }
+    }
     void ResolveUses(){
+        CheckMacroScopes();
         var done=new HashSet<string>();var active=new HashSet<string>();
         void Visit(string path,int depth){
             cancel.ThrowIfCancellationRequested();
@@ -282,11 +335,13 @@ class Audit {
                 Add(Severity.Warning,T("未完整检查","Incomplete"),ex.Message,owner:m.Name,modId:m.Id);
             }
             foreach(var pair in review.Layers[i]){
+                if(pair.Key.StartsWith("extensions/",StringComparison.Ordinal)||MissionMerge.IsMi(pair.Key))continue;
                 sourceIds[pair.Key]=m.Id;
                 Register(pair.Key);current[pair.Key]=pair.Value;owners[pair.Key]=m.Name;
             }
         }
         foreach(var pair in review.Patch){
+            if(MissionMerge.IsMi(pair.Key)){Register(pair.Key);continue;}
             Register(pair.Key);patch[pair.Key]=pair.Value;sourceIds.Remove(pair.Key);
             current[pair.Key]=new Resource{Size=pair.Value.Length};owners[pair.Key]=T("合并补丁","Merge patch");
         }
@@ -294,7 +349,8 @@ class Audit {
         Base(game,progress);
         using(var session=new PackageSession()){
             foreach(var pair in review.Paths.Where(p=>p.Value.Merged||p.Value.Different)){
-                foreach(var index in pair.Value.Providers){
+                if(MissionMerge.IsMi(pair.Key))continue;
+                foreach(var index in pair.Value.ActiveProviders){
                     cancel.ThrowIfCancellationRequested();
                     if(!pair.Value.Merged&&index==pair.Value.Last)continue;
                     var source=review.Layers[index][pair.Key];

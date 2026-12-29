@@ -17,11 +17,6 @@ typedef struct GemBytes { const char* data; uint32_t size; } GemBytes;
 // Synchronous host resolver. Bytes remain readable through the next call.
 // Return GEM_OK for an existing file, GEM_PASS if absent, negative on I/O failure.
 typedef int (*GemResolve)(void* context, const char* path, GemBytes* out);
-typedef struct GemPlacement {
-    GemBytes stock;
-    const GemBytes* layers;
-    uint32_t count;
-} GemPlacement;
 enum GemStatus {
     GEM_OK = 0, GEM_PASS = 1, GEM_UNSUPPORTED = 2,
     GEM_INVALID = -1, GEM_LIMIT = -2, GEM_DUPLICATE = -3, GEM_FAILED = -4,
@@ -37,11 +32,6 @@ GEM_API int gem_put(GemBatch* batch, const char* path, GemBytes script);
 // Native subset: complete declarative documents, low to high. NULL stock = new file.
 GEM_API int gem_merge(GemBatch* batch, const char* path, const GemBytes* stock,
                       const GemBytes* layers, uint32_t count);
-// Final registration phase. One call per entry, requests in low-to-high order.
-// Optional legacy placement layers apply only to the entity entry.
-GEM_API int gem_register(GemBatch* batch, const char* entry, const char* const* requests,
-                         uint32_t count, const GemPlacement* placement,
-                         GemResolve resolve, void* context);
 // Compare staged bytes before publishing. The pointer expires on the next batch operation.
 GEM_API int gem_preview(const GemBatch* batch, const char* path, GemBytes* out);
 // Publish consumes the batch on success only. An empty batch clears all overrides.
@@ -54,19 +44,39 @@ GEM_API int gem_lookup(const GemView* view, const char* path, GemBytes* out);
 GEM_API void gem_release(GemView* view);
 // Diagnostic only: 1 competing fields/atomic blocks, 2 whole-path fallback, 0 otherwise.
 GEM_API int gem_decision(const GemView* view, const char* path);
+// Bounded UTF-8 list of conflicting macro sites, borrowed for this view's lifetime.
+GEM_API int gem_macro_notes(const GemView* view, const char* path, GemBytes* out);
+GEM_API int gem_extension_sources(const GemView* view, const char* path, uint32_t* ids, uint32_t capacity);
+// The desktop host expands mission patterns against its own installed map index.
+typedef int (*GemMissionRule)(void*, uint32_t, const char*, const char*);
+GEM_API int gem_mission_rules(const GemView* view, GemMissionRule visit, void* context);
+GEM_API int gem_error_text(GemStore* store, char* out, uint32_t capacity);
+// Emit one validated {patch ...} declaration. PASS = equivalent; UNSUPPORTED = keep native.
+GEM_API int gem_export_patch(const char* key, GemBytes original, GemBytes mod, char* out, uint32_t capacity);
+GEM_API int gem_compare_script(GemBytes a, GemBytes b);
 
 // Runtime Apply: one immutable raw VFS listing per enabled mod, low to high.
 // Read layer 0 = stock; layers 1..count are indexed in this Apply only.
 // As for GemResolve, keep bytes valid until the next callback. No overlay reads.
 typedef struct GemLayer { const char* const* paths; uint32_t count; } GemLayer;
 typedef int (*GemReadLayer)(void* context, uint32_t layer, const char* path, GemBytes* out);
-typedef struct GemReport { uint32_t conflicts, fallback, registrations, outputs; } GemReport;
+typedef struct GemReport { uint32_t conflicts, fallback, includes, outputs; } GemReport;
 enum GemMode { GEM_NATIVE_ONLY = 0, GEM_OFFLINE_SHARED_VIEW = 1 };
 // Unique increasing revision, including for a reload of the same list. Use a
 // dedicated store. Unknown mode = native only. A failed revision has no view.
 GEM_API int gem_reapply(GemStore* store, uint64_t revision, uint32_t mode,
                         const GemLayer* layers, uint32_t count, GemReadLayer read,
                         void* context, GemReport* report);
+// Optional declarative conditions. Probe the enabled catalog / raw resources only.
+// query returns 1 for present, 0 for absent, negative on failure. UTF-8 argument.
+typedef int (*GemQuery)(void*, uint32_t layer, const char* kind, GemBytes argument);
+GEM_API int gem_reapply_with_query(GemStore* store, uint64_t revision, uint32_t mode,
+                        const GemLayer* layers, uint32_t count, GemReadLayer read,
+                        void* context, GemReport* report, GemQuery query);
+GEM_API int gem_when_counts(const GemView* view, uint32_t layer, uint32_t* matched, uint32_t* skipped);
+// Exact ignored local copies and mission patterns, in resource-relative form.
+typedef int (*GemFallbackFile)(void*,uint32_t,const char*);
+GEM_API int gem_native_fallbacks(const GemView* view,GemFallbackFile visit,void* context);
 GEM_API GemView* gem_acquire_for(GemStore* store, uint64_t revision);
 typedef int (*GemVisit)(void* context, const char* path, GemBytes data);
 GEM_API int gem_visit(const GemView* view, GemVisit visit, void* context);

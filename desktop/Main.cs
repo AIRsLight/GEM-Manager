@@ -26,6 +26,8 @@ static class View {
     public static string Pref(string key)=>Registry.GetValue(@"HKEY_CURRENT_USER\Software\GEMManager\Preferences",key,null) as string;
     public static void Remember(string key,string value)=>Registry.SetValue(@"HKEY_CURRENT_USER\Software\GEMManager\Preferences",key,value);
     public static string Tip(string value){
+        if(value==T("冲突覆盖","Conflict override"))return T("存在竞争修改，取舍后与末位文件一致。","Conflicting edits resolve to the final provider's file.");
+        if(value==T("部分合并","Partial merge"))return T("已合并独立改动，竞争修改按优先级取舍。","Independent edits merged. Competing edits use priority.");
         if(value==T("完全被覆盖","Fully overridden"))return T("全部已审查脚本都被后面的不同版本替换，其他资源仍可能生效。","Later mods replace all reviewed scripts. Other assets may still work.");
         if(value==T("部分被覆盖","Partial loss"))return T("部分已审查脚本被后面的模组替换。","Later mods replace some reviewed scripts.");
         if(value==T("无冲突","No conflicts"))return T("已审查的脚本没有内容不同的同名文件，其他资源未检查。","No conflicting script contents found. Other assets are not checked.");
@@ -61,9 +63,19 @@ static class View {
 class Row : System.ComponentModel.INotifyPropertyChanged {
     public event System.ComponentModel.PropertyChangedEventHandler PropertyChanged;
     public bool Ordered{get;set;}
+    public bool IsPatch{get;set;}
+    public Visibility PatchLockVisible=>IsPatch?Visibility.Visible:Visibility.Collapsed;
+    public string PatchLockTip=>T("补丁始终最后加载，不能拖动。双击可检查文件。","The patch always loads last and cannot be dragged. Double-click to inspect its files.");
+    public bool MergeEnabled{get;set;}
+    public Visibility ExtensionVisible=>Item.HasManifest?Visibility.Visible:Visibility.Collapsed;
+    public string ExtensionLabel=>T("拓展","EXT");
+    public string ConditionSummary{get;set;}="";
+    public string ExtensionTip=>"extensions/manifest.gem\n"+(MergeEnabled?
+        T("已开启合并。通过审查并应用后，拓展指令将编译进末位补丁。","Merging enabled. Valid directives compile into the final patch on Apply."):
+        T("合并已关闭。仅使用游戏原生文件，拓展指令不生效。","Merging disabled. Only native game files are used."))+ConditionSummary;
     public Mod Item{get;set;}
     public System.Windows.Media.Imaging.BitmapSource Cover=>Item.Cover;
-    public string CoverText=>Cover==null?ModDisplay.Initials(Name):"";
+    public string CoverText=>IsPatch?"Σ":Cover==null?ModDisplay.Initials(Name):"";
     public string CoverBackground=>ModDisplay.Tint(Id);
     public string Date=>Item.Updated?.ToString("yyyy-MM-dd")??"";
     public string TimeTip=>Item.Updated.HasValue?T("工坊更新（本地时间）：","Workshop update (local time): ")+Item.Updated.Value.ToString("yyyy-MM-dd HH:mm"):"";
@@ -101,6 +113,8 @@ partial class Main {
     public ModCatalog mods=new ModCatalog(new GameBuild());
     public List<string> ids=new List<string>();
     List<string> saved=new List<string>();
+    string appliedPatch;
+    string reviewSummary="",patchSummary="";
     string plan="";
     public Review result;
     bool locked,busy,starting=true;
@@ -146,6 +160,7 @@ partial class Main {
         Bind("Load",()=>ListDialog(false));Bind("Save",()=>ListDialog(true));
         Bind("Reload",()=>{if(Discard())Scan();});Bind("Settings",Setup);
         Bind("LibInspect",()=>Inspect(left));Bind("Inspect",()=>Inspect(order));
+        Bind("LibExport",()=>ExportSelected(left));Bind("OrderExport",()=>ExportSelected(order));
         Bind("Clear",()=>{if(ids.Count!=0&&Confirm(T("清空草稿？不会删除文件。","Clear draft? Files will not be deleted."))){ids.Clear();Changed();}});
         Bind("Remove",()=>Drop(Selected(order),-1));Bind("Toggle",Toggle);
         Bind("Up",()=>Move(-1));Bind("Down",()=>Move(1));
@@ -158,20 +173,28 @@ partial class Main {
         Findings.MouseDoubleClick+=(s,e)=>{if(Parent<ListBoxItem>(e.OriginalSource as DependencyObject)!=null)OpenFinding();};
         Findings.KeyDown+=(s,e)=>{if(e.Key==Key.Enter)OpenFinding();};
         Bind("Expand",()=>Expand(tree,true));Bind("Collapse",()=>Expand(tree,false));
-        Bind("Apply",()=>Apply(false));Bind("Play",()=>Apply(true));
-        K("Merge").Click+=(s,e)=>Changed(Selected(order));
+        Bind("Apply",()=>RequestApply(false));Bind("Play",()=>RequestApply(true));
+        Bind("ApplyCancel",CloseApply);Bind("ApplyConfirm",ConfirmApply);
+        K("Merge").Click+=(s,e)=>{appliedPatch=null;Changed(Selected(order));};
         K("Linked").Click+=(s,e)=>{if(!ShowingIssues&&K("Linked").IsChecked==true)C("Kind").SelectedIndex=1;Tree();};
         C("Source").SelectionChanged+=(s,e)=>{if(!locked)Library();};
         C("Kind").SelectionChanged+=(s,e)=>{if(!locked)Tree();};
         X("Find").TextChanged+=(s,e)=>{L("FindHint").Visibility=X("Find").Text.Length==0?Visibility.Visible:Visibility.Hidden;Library();};
         queryDelay.Tick+=(s,e)=>{queryDelay.Stop();Tree();};
         X("Query").TextChanged+=(s,e)=>{L("QueryHint").Visibility=X("Query").Text.Length==0?Visibility.Visible:Visibility.Hidden;queryDelay.Stop();queryDelay.Start();};
-        order.SelectionChanged+=(s,e)=>{if(!locked){Selection();if(K("Linked").IsChecked==true)Tree();}};
+        order.SelectionChanged+=(s,e)=>{
+            if(locked)return;
+            Selection();
+            if(K("Linked").IsChecked==true||e.RemovedItems.OfType<Row>().Concat(e.AddedItems.OfType<Row>()).Any(r=>r.IsPatch))Tree();
+        };
         left.SelectionChanged+=(s,e)=>{if(!locked)LibSelection();};
         tree.SelectedItemChanged+=(s,e)=>FileSelection();
         tree.MouseDoubleClick+=(s,e)=>{var node=Parent<TreeViewItem>(e.OriginalSource as DependencyObject);if(node?.Tag is Entry){e.Handled=true;ShowScript(node);}};
         Win.PreviewKeyDown+=Keys;
-        Win.Closing+=(s,e)=>{if(busy&&!starting||!Discard())e.Cancel=true;else{serial++;CancelChecks();}};
+        Win.Closing+=(s,e)=>{
+            if(CanDismissApply){CloseApply();e.Cancel=true;return;}
+            if(busy&&!starting||!Discard())e.Cancel=true;else{serial++;CancelChecks();}
+        };
         AttachDrag(left);AttachDrag(order);
         Translate();
     }
@@ -197,6 +220,7 @@ partial class Main {
         Caption("BackToFiles","返回文件","Back to files");
         Caption("Lang","English","简体中文");Caption("Settings","设置","Settings");
         Caption("LibInspect","检查文件","Inspect files");Caption("Inspect","检查文件","Inspect");
+        foreach(string name in new[]{"LibExport","OrderExport"})Caption(name,"导出拓展包…","Export extension…");
         Caption("Up","↑  上移","↑  Up");Caption("Down","↓  下移","↓  Down");Caption("Remove","停用","Disable");
         Caption("Clear","清空","Clear");Caption("Rescan","重新审查","Rescan");Caption("Details","查看脚本详情","Inspect script");
         Caption("Expand","展开","Expand");Caption("Collapse","折叠","Collapse");Caption("Apply","应用到游戏","Apply to game");Caption("Play","▶   启动游戏","▶   Launch game");
@@ -216,6 +240,11 @@ partial class Main {
         locked=false;
     }
     void Keys(object s,KeyEventArgs e){
+        if(Get<Grid>("ApplyLayer").IsVisible){
+            if(CanDismissApply&&e.Key==Key.Escape)CloseApply();
+            else if(CanDismissApply&&(e.Key==Key.Tab||e.Key==Key.Space||e.Key==Key.Enter||e.Key==Key.Down||e.Key==Key.Up))return;
+            e.Handled=true;return;
+        }
         if(e.Key==Key.Escape&&source!=null){CancelDrag();e.Handled=true;return;}
         if(starting||busy||source!=null)return;
         var key=e.Key==Key.System?e.SystemKey:e.Key;
@@ -294,9 +323,14 @@ partial class Main {
             game=folder;profile=path;config=cfg;mods=found;
             if(keepDraft){ids=Resolve(ids);Changed(Selected(order));return;}
             if(newGame!=null){Remember("Game",game);Remember("Profile",profile??"");}
-            saved=Resolve((cfg?.Order??new List<string>()).Where(id=>!found.TryGetValue(id,out var mod)||!mod.Patch));
-            ids=saved.ToList();plan="";Changed();
+            RestoreOrder();Changed();
         }catch(Exception e){if(starting)Changed();Error(e);}finally{Busy(false);}
+    }
+    void RestoreOrder(){
+        saved=Resolve((config?.Order??new List<string>()).Where(id=>!mods.TryGetValue(id,out var mod)||!mod.Patch));
+        var tail=config?.Order.LastOrDefault();
+        appliedPatch=tail!=null&&mods.TryGetValue(tail,out var last)&&last.Patch?last.Id:null;
+        ids=saved.ToList();plan="";
     }
     List<string> Resolve(IEnumerable<string> keys){
         return keys.Select(id=>{
@@ -326,7 +360,7 @@ partial class Main {
         L("Unsaved").Visibility=ids.SequenceEqual(saved)?Visibility.Collapsed:Visibility.Visible;
         L("Profile").Text=(plan==""?T("游戏配置","Game profile"):plan)+"   /   "+(config==null?T("只读 · 设置","Read only · Settings"):new DirectoryInfo(Path.GetDirectoryName(profile)).Name);
         L("Profile").ToolTip=profile;
-        L("Patch").Text=T("已启用补丁   ","Active patch   ")+(config?.Order.LastOrDefault(id=>Files.PatchId.IsMatch(id))??T("无","None"));
+        if(!ids.SequenceEqual(saved))appliedPatch=null;
         L("Location").Text=game??T("请在设置中选择游戏。","Select game in Settings.");
         L("Location").ToolTip=game;
     }
@@ -339,7 +373,7 @@ partial class Main {
             bool active=ids.Contains(m.Id),local=m.Id.StartsWith("local/");
             if(filter==5&&m.Compatibility?.Warn!=true)continue;
             if(m.Patch||(!active&&m.Root==null)||filter==1&&local||filter==2&&!local||filter==3&&active||filter==4&&!active||(m.Name+" "+m.Id).IndexOf(X("Find").Text.Trim(),StringComparison.OrdinalIgnoreCase)<0)continue;
-            items.Add(new Row{Item=m,Id=m.Id,Name=m.Name,Version=m.Compatibility,Number=active?"✓":"+",Detail=(local?T("本地","Local"):T("工坊","Workshop"))+"  /  "+m.Id.Split('/')[1],
+            items.Add(new Row{Item=m,MergeEnabled=K("Merge").IsChecked==true,Id=m.Id,Name=m.Name,Version=m.Compatibility,Number=active?"✓":"+",Detail=(local?T("本地","Local"):T("工坊","Workshop"))+"  /  "+m.Id.Split('/')[1],
                 Tone=m.Issue!=""?Yellow:active?Green:Dim,Badge=m.Issue!=""?new Review().Reason(m):active?T("已启用","Enabled"):m.Packed?T("资源包","Packed"):""});
         }
         var scroll=Child<ScrollViewer>(left);double y=scroll?.VerticalOffset??0;
@@ -352,6 +386,7 @@ partial class Main {
         var id=Selected(left);
         B("Toggle").IsEnabled=id!=null;
         B("LibInspect").IsEnabled=id!=null&&mods[id].Root!=null;
+        ExportState(B("LibExport"),id);
         B("Toggle").Content=ids.Contains(id)?T("停用模组","Disable mod"):T("加入当前排序","Enable mod");
     }
     void Toggle(){
@@ -359,10 +394,10 @@ partial class Main {
     }
     void Move(int d){
         int i=order.SelectedIndex;
-        if(i>=0&&i+d>=0&&i+d<ids.Count)Drop(ids[i],i+d+(d>0?1:0));
+        if(i>=0&&i<ids.Count&&i+d>=0&&i+d<ids.Count)Drop(ids[i],i+d+(d>0?1:0));
     }
     public void Drop(string key,int gap){
-        if(key==null||busy||!mods.ContainsKey(key))return;
+        if(key==null||busy||!mods.ContainsKey(key)||Files.PatchId.IsMatch(key))return;
         int i=ids.IndexOf(key);
         if(gap<0){
             if(i<0)return;
@@ -377,7 +412,7 @@ partial class Main {
         var items=new List<Row>();
         for(int i=0;i<ids.Count;i++){
             Mod m=mods[ids[i]];
-            var row=new Row{Item=m,Ordered=true,Id=m.Id,Name=m.Name,Version=m.Compatibility,Number=(i+1).ToString("00"),Detail=m.Id,Tone=Dim,Badge=T("待审查","Pending")};
+            var row=new Row{Item=m,Ordered=true,MergeEnabled=K("Merge").IsChecked==true,Id=m.Id,Name=m.Name,Version=m.Compatibility,Number=(i+1).ToString("00"),Detail=m.Id,Tone=Dim,Badge=T("待审查","Pending")};
             if(m.Issue!=""){row.Tone=Red;row.Badge=new Review().Reason(m);}
             else if(result?.Unchecked.Contains(i)==true){row.Tone=Red;row.Badge=T("未完整分析","Incomplete");}
             else if(result!=null){
@@ -385,23 +420,49 @@ partial class Main {
                 row.Tone=n==0?Dim:l==n?Red:l>0?Yellow:w>0?Blue:Green;
                 row.Badge=n==0?T("无脚本","No scripts"):l==n?T("完全被覆盖","Fully overridden"):l>0?T("部分被覆盖","Partial loss"):w>0?T("覆盖其他","Overrides"):merged>0?T("参与合并","Merged paths"):T("无冲突","No conflicts");
                 row.Detail=T("被覆盖 ","Lost ")+l+T("  ·  覆盖 ","  ·  Won ")+w+T("  ·  合并 ","  ·  Merged ")+merged;
+                if(m.HasManifest){
+                    row.MergeEnabled=!result.Native;
+                    if(result.Conditions.TryGetValue(i,out var c))
+                        row.ConditionSummary=T($"\n条件补丁：命中 {c.hit}，跳过 {c.skipped}。",$"\nConditions: {c.hit} matched, {c.skipped} skipped.");
+                    if(n==0){
+                        row.Badge=result.Native?T("未编译","Inactive"):merged>0?T("参与合并","Merged paths"):T("无输出","No output");
+                        if(merged==0&&c.hit==0&&c.skipped>0)row.Badge=T("条件未满足","Not matched");
+                        row.Tone=merged>0?Green:Dim;
+                    }
+                }
             }
             UpdateRow(row);
             items.Add(row);
         }
+        // The applied output is inspectable but never an input to the next review.
+        if(appliedPatch!=null){
+            var patch=new Mod{Id=appliedPatch,Name=T("合并补丁","Merge patch"),Root=Path.Combine(game,"mods",appliedPatch.Substring("local/".Length))};
+            var row=new Row{Item=patch,Ordered=true,IsPatch=true,Id=patch.Id,Name=patch.Name,Number=(items.Count+1).ToString("00"),
+                Detail=patch.Id,Tone="#CFBBFF",Badge=T("已应用","Applied")};
+            UpdateRow(row);
+            items.Add(row);
+        }
+        L("OrderTitle").Text=T("当前排序","Load order")+"   "+items.Count;
         order.ItemsSource=items;
-        order.SelectedIndex=Math.Max(0,ids.IndexOf(focus));
+        order.SelectedIndex=items.Count==0?-1:Math.Max(0,items.FindIndex(r=>r.Id==focus));
         if(order.SelectedItem!=null)order.ScrollIntoView(order.SelectedItem);
-        L("OrderTitle").Text=T("当前排序","Load order")+"   "+ids.Count;
         locked=false;Selection();
     }
     void Selection(){
         int i=order.SelectedIndex;
         string key=Selected(order);
-        B("Remove").IsEnabled=i>=0;B("Inspect").IsEnabled=i>=0&&mods[key].Root!=null;
-        B("Up").IsEnabled=i>0;B("Down").IsEnabled=i>=0&&i<ids.Count-1;
-        L("ModName").Text=i<0?T("从左栏拖入模组","Drag a mod here"):mods[key].Name;
-        L("Counts").Text=key??"";L("Relations").Text="";
+        var row=order.SelectedItem as Row;
+        bool input=i>=0&&i<ids.Count;
+        L("Summary").Text=(row?.IsPatch==true?patchSummary:reviewSummary)+(result?.Warnings?.Length>0?"\n"+result.Warnings[0]:"");
+        B("Remove").IsEnabled=input;B("Inspect").IsEnabled=row?.Item.Root!=null;
+        ExportState(B("OrderExport"),input?key:null);
+        B("Up").IsEnabled=input&&i>0;B("Down").IsEnabled=input&&i<ids.Count-1;
+        L("ModName").Text=row?.Name??T("从左栏拖入模组","Drag a mod here");
+        L("Counts").Text=key??"";L("Relations").Text="";L("Relations").ToolTip=null;
+        if(row?.IsPatch==true){
+            L("Relations").Text=T("双击查看已应用的文件。更改排序后，旧补丁会自动隐藏。","Double-click to inspect applied files. Changing the load order hides this patch.");
+            return;
+        }
         if(i<0||result==null)return;
         var list=new List<string>();
         if(mods[key].Issue==""&&!result.Unchecked.Contains(i))L("Counts").Text=T("原生：被覆盖 ","Native: Lost ")+result.Lost[i]+"/"+result.Total[i]+T("  ·  覆盖 ","  ·  Won ")+result.Won[i];
@@ -416,10 +477,10 @@ partial class Main {
         using var job=new System.Threading.CancellationTokenSource();
         comparing=job;
         var token=job.Token;
+        reviewSummary=patchSummary="";
         result=null;Header();Library(lib);Ranking(focus);Tree();
         Ready();
         B("Apply").IsEnabled=B("Play").IsEnabled=false;
-        L("Summary").Text="";
         bool merge=K("Merge").IsChecked==true;
         Tell(T("正在审查兼容性…","Reviewing compatibility…"));
         var active=ids.Select(k=>mods[k]).ToArray();
@@ -442,13 +503,14 @@ partial class Main {
             if(serial!=request)return;
             result=r;
             CheckCompatibility(r,request);
+            int packed=r.Layers.Sum(l=>l.Values.Count(f=>f.Member!=null));
+            reviewSummary=(r.Native?T("原生模式","Native mode"):T("合并 ","Merged ")+r.Patch.Count+T("  ·  回退 ","  ·  Fallback ")+r.Fallback)+T("  ·  包内脚本 ","  ·  Packed scripts ")+packed;
+            int added=r.Patch.Keys.Count(key=>r.Paths[key].NewInPatch);
+            patchSummary=T("补丁：直接覆盖 ","Patch: Direct overrides ")+(r.Patch.Count-added)+T("  ·  新增文件 ","  ·  New files ")+added;
             Ranking(Selected(order));
             Tree();
-            int packed=r.Layers.Sum(l=>l.Values.Count(f=>f.Member!=null));
-            string summary=(r.Native?T("原生模式","Native mode"):T("合并 ","Merged ")+r.Patch.Count+T("  ·  回退 ","  ·  Fallback ")+r.Fallback)+T("  ·  包内脚本 ","  ·  Packed scripts ")+packed;
-            L("Summary").Text=summary+(r.Warnings.Length==0?"":"\n"+r.Warnings[0]);
             L("Summary").ToolTip=string.Join("\n",r.Warnings.Concat(new[]{T("支持散装、PAK 和编号 PAT 内的脚本。回退时采用原生优先级。","Loose, PAK and numbered PAT scripts. Fallback uses native priority.")}));
-            Tell(r.Warnings.Length>0?string.Join("\n",r.Warnings):T("文件比对完成   /   ","Comparison ready   /   ")+summary);
+            Tell(r.Warnings.Length>0?string.Join("\n",r.Warnings):T("文件比对完成   /   ","Comparison ready   /   ")+L("Summary").Text);
             B("Apply").IsEnabled=B("Play").IsEnabled=config!=null&&!active.Any(m=>m.Root==null);
             StartChecks(r,active,request);
         }catch(Exception e){
@@ -462,24 +524,79 @@ partial class Main {
             StartChecks(fallback,active,request,true);
         }finally{if(comparing==job)comparing=null;}
     }
-    async void Apply(bool launch){
-        if(config==null||result==null||busy)return;
-        var r=result;
-        var notes=r.Warnings.Concat(new[]{InlineText((TextBlock)B("Checks").Content),T("启用模组：","Enabled mods: ")+ids.Count,T("合并脚本：","Merged scripts: ")+r.Patch.Count,
-            T("当前补丁将替换或停用。修改配置前自动备份。","Replace or disable the current patch. Back up the profile before changes."),
-            launch?T("应用后通过 Steam 启动？","Apply and launch via Steam?"):T("应用到游戏？","Apply to game?")});
-        if(!Confirm(string.Join("\n",notes)))return;
-        Busy(true);
+    bool awaitingApproval,launchAfterApply;
+    bool CanDismissApply=>Get<Grid>("ApplyLayer").IsVisible&&(awaitingApproval||applying==null);
+    Review applying;
+    readonly TranslateTransform applyProgress=new TranslateTransform();
+    void RequestApply(bool launch){
+        if(config==null||result==null||busy||source!=null)return;
+        applying=result;launchAfterApply=launch;awaitingApproval=true;busy=true;
+        // Keep the original dark control templates visible behind the modal surface.
+        foreach(string key in new[]{"Toolbar","Workspace","Footer"})Get<FrameworkElement>(key).IsHitTestVisible=false;
+        var notes=applying.Warnings.Concat(new[]{InlineText((TextBlock)B("Checks").Content),
+            T("启用模组：","Enabled mods: ")+ids.Count,T("合并脚本：","Merged scripts: ")+applying.Patch.Count,
+            applying.Patch.Count>0?T("合并补丁将最后加载，可在当前排序中双击检查。","The merge patch loads last. Double-click it in the load order to inspect its files."):
+                T("本次不使用合并补丁。","No merge patch will be used."),
+            T("修改前会自动备份游戏配置。","Your game profile will be backed up before changes.")});
+        L("ApplyTitle").Text=launch?T("应用并通过 Steam 启动？","Apply and launch via Steam?"):T("应用到游戏？","Apply to game?");
+        L("ApplyNotes").Text=string.Join("\n",notes);
+        Get<ScrollViewer>("ApplyScroll").ScrollToTop();
+        B("ApplyCancel").Content=T("取消","Cancel");
+        B("ApplyConfirm").Visibility=Visibility.Visible;
+        B("ApplyConfirm").Content=launch?T("应用并启动","Apply and launch"):T("应用","Apply");
+        Get<StackPanel>("ApplyActions").Visibility=Visibility.Visible;
+        Get<Grid>("ApplyLayer").Visibility=Visibility.Visible;
+        B("ApplyCancel").Focus();
+    }
+    void CloseApply(){
+        awaitingApproval=false;applying=null;
+        applyProgress.BeginAnimation(TranslateTransform.XProperty,null);
+        Get<Border>("ApplyTrack").Visibility=Visibility.Collapsed;
+        Get<Grid>("ApplyLayer").Visibility=Visibility.Collapsed;
+        foreach(string key in new[]{"Toolbar","Workspace","Footer"})Get<FrameworkElement>(key).IsHitTestVisible=true;
+        busy=false;
+        B(launchAfterApply?"Play":"Apply").Focus();
+    }
+    async void ConfirmApply(){
+        if(!awaitingApproval||applying==null)return;
+        awaitingApproval=false;
+        Get<StackPanel>("ApplyActions").Visibility=Visibility.Collapsed;
+        Get<Border>("ApplyTrack").Visibility=Visibility.Visible;
+        Get<Border>("ApplyBar").RenderTransform=applyProgress;
+        applyProgress.BeginAnimation(TranslateTransform.XProperty,new DoubleAnimation(0,304,TimeSpan.FromSeconds(.9)){
+            AutoReverse=true,RepeatBehavior=RepeatBehavior.Forever,EasingFunction=new SineEase{EasingMode=EasingMode.EaseInOut}});
+        L("ApplyTitle").Text=T("正在校验并应用…","Verifying and applying…");
+        L("ApplyNotes").Text=T("正在核对源文件、更新补丁和游戏配置。","Checking sources and updating the patch and game profile.");
+        Tell(L("ApplyTitle").Text);
+        var r=applying;
         try{
-            Tell(T("正在校验并应用…","Verifying and applying…"));
-            config=await Task.Run(()=>r.Apply(game,config));
-            saved=ids.ToList();Header();Tell(T("已应用","Applied"));
-            if(launch){
+            var folder=game;
+            var before=config;
+            await Dispatcher.Yield(DispatcherPriority.Background);
+            var updated=await Task.Run(()=>r.Apply(folder,before));
+            config=updated;
+            saved=ids.ToList();
+            appliedPatch=r.Patch.Count==0?null:updated.Order.Last();
+            Header();Ranking(appliedPatch??Selected(order));Tree();Tell(T("已应用","Applied"));
+            if(launchAfterApply){
                 Profile.EnsureClosed();
                 if(!Files.IsGame(game)||!Files.Read(profile).SequenceEqual(config.Raw))throw new IOException("options.set");
                 Process.Start(new ProcessStartInfo("steam://rungameid/400750"){UseShellExecute=true});
             }
-        }catch(Exception e){Error(e);}finally{Busy(false);}
+        }catch(Exception e){
+            Tell(e.Message);
+            L("ApplyTitle").Text=T("操作未完成","Operation incomplete");
+            L("ApplyNotes").Text=e.Message;
+            applyProgress.BeginAnimation(TranslateTransform.XProperty,null);
+            Get<Border>("ApplyTrack").Visibility=Visibility.Collapsed;
+            B("ApplyConfirm").Visibility=Visibility.Collapsed;
+            B("ApplyCancel").Content=T("关闭","Close");
+            Get<StackPanel>("ApplyActions").Visibility=Visibility.Visible;
+            B("ApplyCancel").Focus();
+            applying=null;
+            return;
+        }
+        CloseApply();
     }
 }
 }

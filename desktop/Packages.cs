@@ -87,10 +87,12 @@ static class Packages {
     public static bool IsPak(string path)=>path.EndsWith(".pak",StringComparison.OrdinalIgnoreCase);
     static string ScriptKey(string relative){
         string path=relative.ToLowerInvariant();
-        if(path=="extensions/manifest.gem")return path;
+        if(path.StartsWith("extensions/",StringComparison.Ordinal)&&Files.Safe(path)&&
+           (path=="extensions/manifest.gem"||path.EndsWith(".inc",StringComparison.Ordinal)))return path;
         if(!path.StartsWith("resource/",StringComparison.Ordinal))return null;
         string key=path.Substring(9);
-        return Files.Script(key)||key.StartsWith("gem_extensions/",StringComparison.Ordinal)&&Files.Safe(key)&&(key.EndsWith(".inc",StringComparison.Ordinal)||key=="gem_extensions/manifest.gem")?key:null;
+        if(MissionMerge.IsMi(key)&&Files.Safe(key))return key;
+        return Files.Script(key)||key.StartsWith("gem_extensions/",StringComparison.Ordinal)&&Files.Safe(key)&&key.EndsWith(".inc",StringComparison.Ordinal)?key:null;
     }
     static IEnumerable<Resource> Members(string disk,string path,PackageSession session,bool patch){
         string prefix=patch?"resource/":path.Substring(0,path.LastIndexOf('/')+1);

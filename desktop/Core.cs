@@ -16,21 +16,74 @@ sealed partial class Core : IDisposable {
     static extern IntPtr GetProcAddress(IntPtr module,string symbol);
     [DllImport("kernel32.dll")] static extern bool FreeLibrary(IntPtr module);
     [StructLayout(LayoutKind.Sequential)] struct Layer { public IntPtr Data;public uint Count; }
-    [StructLayout(LayoutKind.Sequential)] struct Report {public uint Conflicts,Fallback,Registrations,Outputs;}
+    [StructLayout(LayoutKind.Sequential)] struct Report {public uint Conflicts,Fallback,Includes,Outputs;}
     delegate IntPtr Create();
     delegate void Release(IntPtr handle);
     delegate int ReadLayer(IntPtr ctx,uint layer,string path,out Layer data);
-    delegate int Apply(IntPtr store,ulong revision,uint mode,[In]Layer[] layers,uint count,ReadLayer read,IntPtr ctx,out Report report);
+    delegate int Query(IntPtr ctx,uint layer,string kind,Layer argument);
+    delegate int Counts(IntPtr view,uint layer,out int matched,out int skipped);
+    delegate int Apply(IntPtr store,ulong revision,uint mode,[In]Layer[] layers,uint count,ReadLayer read,IntPtr ctx,out Report report,Query query);
     delegate IntPtr Acquire(IntPtr store,ulong revision);
     delegate int Write(IntPtr ctx,string path,Layer data);
     delegate int Visit(IntPtr view,Write emit,IntPtr ctx);
+    delegate int MissionRule(IntPtr ctx,uint layer,string pattern,string include);
+    delegate int MissionVisit(IntPtr view,MissionRule emit,IntPtr ctx);
+    delegate int FallbackFile(IntPtr ctx,uint layer,string path);
+    delegate int FallbackVisit(IntPtr view,FallbackFile emit,IntPtr ctx);
+    internal readonly List<(int layer,string pattern,string include)> Missions=new List<(int,string,string)>();
     delegate int Decision(IntPtr view,string path);
+    delegate int Sources(IntPtr view,string path,[Out] uint[] ids,uint capacity);
+    delegate int Diagnostic(IntPtr store,[Out] byte[] text,uint capacity);
+    delegate int ConvertScript(string key,Layer original,Layer edited,[Out] byte[] result,uint capacity);
+    delegate int CompareScript(Layer a,Layer b);
+    ConvertScript converter;
+    CompareScript comparer;
+    byte[] declaration;
+    static int Pinned(byte[] a,byte[] b,Func<Layer,Layer,int> call){
+        var first=GCHandle.Alloc(a,GCHandleType.Pinned);
+        try{
+            var second=GCHandle.Alloc(b,GCHandleType.Pinned);
+            try{return call(new Layer{Data=first.AddrOfPinnedObject(),Count=(uint)a.Length},
+                new Layer{Data=second.AddrOfPinnedObject(),Count=(uint)b.Length});}
+            finally{second.Free();}
+        }finally{first.Free();}
+    }
+    public string Delta(string key,byte[] original,byte[] edited){
+        if(module==IntPtr.Zero)Open();
+        converter??=Symbol<ConvertScript>("export_patch");
+        declaration??=new byte[512*1024];
+        int n=Pinned(original,edited,(a,b)=>converter(key,a,b,declaration,(uint)declaration.Length));
+        return n==1?"":n>2&&n<=declaration.Length?Files.Utf.GetString(declaration,0,n):null;
+    }
+    public bool Equivalent(byte[] left,byte[] right){
+        if(module==IntPtr.Zero)Open();
+        comparer??=Symbol<CompareScript>("compare_script");
+        return Pinned(left,right,(a,b)=>comparer(a,b))==0;
+    }
+    readonly uint[] extensions=new uint[1024];
+    Sources sources;
+    public int[] Contributors(string key){
+        int n=sources(view,key,extensions,(uint)extensions.Length);
+        if(n<0||n>extensions.Length)throw new InvalidDataException("GEMCore: extension sources");
+        return extensions.Take(n).Select(x=>checked((int)x-1)).ToArray();
+    }
+    delegate int Notes(IntPtr view,string path,out Layer notes);
+    Notes notes;
+    public string MacroNotes(string key){
+        int rc=notes(view,key,out var text);
+        if(rc==1)return null;
+        if(rc!=0||text.Count>4096)throw new InvalidDataException("GEMCore: macro notes");
+        var bytes=new byte[text.Count];
+        Marshal.Copy(text.Data,bytes,0,bytes.Length);
+        return Encoding.UTF8.GetString(bytes);
+    }
     Decision decision;
     public int Rule(string key)=>decision(view,key);
     string dll;
     IntPtr module,store,view;
     readonly List<IntPtr> blocks=new List<IntPtr>();
     StockIndex stock;
+    public bool HasStockFile(string key)=>stock.Contains(key);
     List<Dictionary<string,Resource>> files;
     PackageSession session;
     readonly Dictionary<string,byte[]> outputs=new Dictionary<string,byte[]>();
@@ -51,7 +104,7 @@ sealed partial class Core : IDisposable {
         if(store==IntPtr.Zero)throw new InvalidOperationException("GEMCore");
     }
     Layer Index(Dictionary<string,Resource> scripts){
-        var names=scripts.Keys.OrderBy(k=>k,StringComparer.Ordinal).ToList();
+        var names=scripts.Keys.Where(k=>!MissionMerge.IsMi(k)).OrderBy(k=>k,StringComparer.Ordinal).ToList();
         int bytes=checked(names.Count*IntPtr.Size+names.Sum(s=>s.Length+1));
         IntPtr block=Marshal.AllocHGlobal(bytes);
         blocks.Add(block);
@@ -89,16 +142,71 @@ sealed partial class Core : IDisposable {
             return 0;
         }catch(Exception e){error=e;return -4;}
     }
-    public Dictionary<string,byte[]> Merge(string game,List<Dictionary<string,Resource>> scripts,PackageSession packages,out int fallback,System.Threading.CancellationToken token){
-        Open();files=scripts;session=packages;
+    public Dictionary<string,byte[]> Merge(string game,Review review,PackageSession packages,out int fallback,System.Threading.CancellationToken token){
+        Open();files=review.Layers;session=packages;
         stock=StockIndex.Get(game,token);
         token.ThrowIfCancellationRequested();
         Layer[] layers=files.Select(Index).ToArray();
-        int rc=Symbol<Apply>("reapply")(store,1,1,layers,(uint)layers.Length,Read,IntPtr.Zero,out var report);
+        var enabled=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+        for(int i=0;i<review.Mods.Length;i++)enabled[review.Mods[i].Id]=i+1;
+        // Index non-script assets only if a manifest asks for a non-stock path.
+        var resources=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+        int indexed=0;
+        int Match(IntPtr ctx,uint layer,string kind,Layer argument){
+            try{
+                var data=new byte[argument.Count];
+                Marshal.Copy(argument.Data,data,0,data.Length);
+                var key=Files.Utf.GetString(data);
+                if(kind=="stock")return stock.Contains(key)?1:0;
+                if(kind=="file"){
+                    if(stock.Contains(key))return 1;
+                    while(indexed<layer){
+                        token.ThrowIfCancellationRequested();
+                        foreach(var asset in review.Inventories[indexed].Assets){
+                            string v=asset.Virtual;
+                            if(v.StartsWith("resource/",StringComparison.OrdinalIgnoreCase)&&!resources.ContainsKey(v))
+                                resources.Add(v,indexed+1);
+                        }
+                        indexed++;
+                    }
+                    return resources.TryGetValue("resource/"+key,out int first)&&first<=layer?1:0;
+                }
+                if(kind!="mod"&&kind!="before")return -1;
+                if(key.All(c=>c>='0'&&c<='9'))key="workshop/"+key;
+                if(!System.Text.RegularExpressions.Regex.IsMatch(key,@"\A(workshop/[0-9]+|local/[\w -]+)\z",
+                    System.Text.RegularExpressions.RegexOptions.IgnoreCase|System.Text.RegularExpressions.RegexOptions.CultureInvariant))return -1;
+                return enabled.TryGetValue(key,out int id)&&(kind=="mod"||id<layer)?1:0;
+            }catch(Exception e){error=e;return -1;}
+        }
+        int rc=Symbol<Apply>("reapply_with_query")(store,1,1,layers,(uint)layers.Length,Read,IntPtr.Zero,out var report,Match);
         if(error!=null)throw error;
-        if(rc!=0&&rc!=1)throw new InvalidDataException(T("无法合并，请检查脚本或取消合并。","Cannot merge. Check scripts or disable merging.")+" GEMCore: "+rc);
+        if(rc!=0&&rc!=1){
+            var text=new byte[4096];
+            int n=Symbol<Diagnostic>("error_text")(store,text,(uint)text.Length);
+            var detail=n>0?Encoding.UTF8.GetString(text,0,n):"";
+            if(!English&&detail.Contains("register removed:"))
+                detail=detail.Replace("register removed: use patch + append (include ...) instead","已移除 register，请改用 patch + append (include ...) 指定目标文件和节点。");
+            throw new InvalidDataException(T("无法合并，请检查脚本或取消合并。","Cannot merge. Check scripts or disable merging.")+" GEMCore: "+rc+" "+detail);
+        }
         view=Symbol<Acquire>("acquire_for")(store,1);
+        if(Symbol<FallbackVisit>("native_fallbacks")(view,(ctx,layer,path)=>{
+            int i=(int)layer-1;
+            if(MissionMerge.IsMi(path))review.MissionFallbacks.Add((i,path));
+            else if(review.Paths.TryGetValue(path,out var entry))entry.NativeCopies.Add(i);
+            else return -1;
+            return 0;
+        },IntPtr.Zero)!=0)throw new InvalidDataException("GEMCore: prefer_extension");
+        var counts=Symbol<Counts>("when_counts");
+        for(int i=0;i<layers.Length;i++){
+            if(counts(view,(uint)i+1,out int hit,out int skipped)!=0)throw new InvalidDataException("GEMCore: conditions");
+            if(hit+skipped>0)review.Conditions[i]=(hit,skipped);
+        }
         decision=Symbol<Decision>("decision");
+        notes=Symbol<Notes>("macro_notes");
+        sources=Symbol<Sources>("extension_sources");
+        if(Symbol<MissionVisit>("mission_rules")(view,(ctx,layer,pattern,include)=>{
+            Missions.Add(((int)layer-1,pattern,include));return 0;
+        },IntPtr.Zero)!=0)throw new InvalidDataException("GEMCore: mission rules");
         if(view==IntPtr.Zero||Symbol<Visit>("visit")(view,Emit,IntPtr.Zero)!=0||outputs.Count!=report.Outputs)throw error??new InvalidDataException("GEMCore");
         fallback=(int)report.Fallback;
         return outputs;
@@ -114,6 +222,7 @@ sealed partial class Core : IDisposable {
     // Explain only conditions that can be checked against the exact inputs.
     public string Explain(Entry e,Mod[] mods,byte[] winner){
         if(stock.Ambiguous(e.Key))return T("多个原版包提供同一路径，无法确定比较基线。","Ambiguous stock package path.");
+        if(!stock.Find(e.Key,out _))return T("这是模组新增的脚本，没有原版文件可供比较。同路径按原生优先级整份覆盖。","Mod-added script with no stock copy. Native priority selects the whole file.");
         if(e.Key=="set/registry/unit.reg"&&stock.Find(e.Key,out var original)){
             var token=new System.Text.RegularExpressions.Regex(@";[^\r\n]*|""(?:\\.|[^""\\])*""|[{}]");
             Dictionary<string,int> Counts(byte[] bytes){

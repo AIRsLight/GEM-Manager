@@ -37,6 +37,10 @@ partial class Main {
             item.Focus();
             e.Handled=true;
             if(e.ClickCount>=2){if(diagnosticClick)ShowFindings(true);else Inspect(list);return;}
+            if(item.DataContext is Row selected&&selected.IsPatch){
+                if(diagnosticClick)ShowFindings(true);
+                return;
+            }
             source=list;held=item;row=(Row)item.DataContext;
             origin=e.GetPosition(Get<Grid>("Root"));
             if(!list.CaptureMouse())CancelDrag();
@@ -92,8 +96,8 @@ partial class Main {
         else if(!scroll.IsEnabled)scroll.Start();
         gap=back?-1:-2;
         if(over){
-            gap=order.Items.Count;double y=0;
-            for(int i=0;i<order.Items.Count;i++){
+            gap=ids.Count;double y=0;
+            for(int i=0;i<ids.Count;i++){
                 var node=order.ItemContainerGenerator.ContainerFromIndex(i) as ListBoxItem;
                 if(node==null)continue;
                 double top=node.TranslatePoint(new Point(),order).Y;

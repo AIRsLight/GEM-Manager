@@ -197,16 +197,71 @@ static Keys includeOrder(const Keys& previous,const Keys& higher){
     return result;
 }
 
-static string merge(const Block& base,const Versions& changes,const string& path,unsigned depth,bool& partial){
+#include "macro.inl"
+#include "expand.inl"
+
+// Keep ordered statements and interleaved %slots in place. Only replace an
+// existing argument list, or a whole direct Action field inside a definition.
+static string merge(const Block&,const Versions&,const string&,unsigned,Decisions&);
+static string fixedLayout(const Block& base,const Versions& edits,const string& path,
+                          unsigned depth,Decisions& flags){
+    // Block::leading starts after the last token. Interleaved atoms such as
+    // %d or "else" are part of the gap, not leading whitespace.
+    auto gap=[](const Block& b,size_t i){
+        auto start=i ? b.children[i-1].raw.data()+b.children[i-1].raw.size() : b.raw.data();
+        auto end=i<b.children.size() ? b.children[i].raw.data() : b.raw.data()+b.raw.size();
+        return SV(start,static_cast<size_t>(end-start));
+    };
+    auto sameLayout=[&](const Block& b){
+        if(base.open!=b.open || base.atoms!=b.atoms || base.children.size()!=b.children.size())return false;
+        auto sameTokens=[](SV a,SV b){
+            Lexer x(a),y(b);
+            for(;;){
+                auto t=x.next();
+                if(t!=y.next())return false;
+                if(t.empty())return true;
+            }
+        };
+        for(size_t i=0;i<b.children.size();++i){
+            const auto &a=base.children[i],&c=b.children[i];
+            if(!sameTokens(gap(base,i),gap(b,i))||identity(a,path)!=identity(c,path))return false;
+        }
+        return sameTokens(gap(base,base.children.size()),gap(b,b.children.size()));
+    };
+    auto winner=[&](){flags.conflict(macroSite(base));return string(edits.back()->raw);};
+    if(base.open!='{' || depth>96 || base.children.empty() ||
+       (lower(base.head())!="action" && std::none_of(base.children.begin(),base.children.end(),isCall)) ||
+       !std::all_of(edits.begin(),edits.end(),[&](auto b){return sameLayout(*b);}))return winner();
+    bool action=base.open=='{' && lower(base.head())=="action" && base.atoms.size()>=2 &&
+        base.atoms[1].find('%')!=string::npos;
+    std::set<string> used;
+    string out;
+    for(size_t i=0;i<base.children.size();++i){
+        const auto& field=base.children[i];
+        if(!used.insert(identity(field,path)).second)return winner();
+        Versions changes;
+        for(auto b:edits)if(!(b->children[i]==field))changes.push_back(&b->children[i]);
+        append(out,gap(base,i));
+        if(changes.empty())append(out,field.raw);
+        else if(isCall(field) || (action && field.open=='{'))
+            append(out,merge(field,changes,path,depth+1,flags));
+        else return winner();
+    }
+    append(out,gap(base,base.children.size()));
+    return out;
+}
+
+static string merge(const Block& base,const Versions& changes,const string& path,unsigned depth,Decisions& flags){
     auto& top=*changes.back();
     if(changes.size()==1 || std::all_of(changes.begin(),changes.end(),[&](auto p){return *p==top;}))
         return string(top.raw);
     if(base.open=='{' && lower(base.head())=="props"){
-        try{return tags(base,changes);}catch(GemStatus e){if(e!=GEM_UNSUPPORTED)throw;partial=true;return string(top.raw);}
+        try{return tags(base,changes);}catch(GemStatus e){if(e!=GEM_UNSUPPORTED)throw;flags.conflict();return string(top.raw);}
     }
-    if(opaque(base)){partial=true;return string(top.raw);}
+    if(isCall(base))return mergeCalls(base,changes,flags);
+    if(opaque(base))return fixedLayout(base,changes,path,depth,flags);
     for(auto v:changes) {
-        if(v->open!=base.open || opaque(*v) || v->atoms!=base.atoms){partial=true;return string(top.raw);}
+        if(v->open!=base.open || opaque(*v) || v->atoms!=base.atoms){flags.conflict(macroSite(base));return string(top.raw);}
     }
     // A changed root type cannot be represented as two independent additions.
     if(!base.open && base.children.size()==1 && base.children.front().open=='{'){
@@ -221,16 +276,23 @@ static string merge(const Block& base,const Versions& changes,const string& path
     std::vector<Groups> rows;
     std::vector<Keys> orders;
     std::map<string,size_t> maximum;
+    Expanded expanded;
+    expanded.align(base,changes,path,flags);
     auto index=[&](const Block& block){
         auto& row=rows.emplace_back();
         auto& order=orders.emplace_back();
-        for(auto& c:block.children){
+        auto record=[&](const Block& c){
             auto id=identity(c,path);
             auto& group=row[id];
             group.push_back(&c);
             maximum[id]=std::max(maximum[id],group.size());
             id+='\0';id+=std::to_string(group.size());
             order.push_back(std::move(id));
+        };
+        for(auto& c:block.children){
+            auto it=expanded.blocks.find(&c);
+            if(it==expanded.blocks.end())record(c);
+            else for(auto& field:it->second.children)record(field);
         }
     };
     index(base);
@@ -246,11 +308,19 @@ static string merge(const Block& base,const Versions& changes,const string& path
         auto& stock=group(0);
         auto chosen=&stock;
         Versions edits;
+        bool deleted=false;
         for(size_t i=1;i<rows.size();++i){
             auto& g=group(i);
             if(same(stock,g))continue;
-            if(g.empty())edits.clear();
-            else if(n==1)edits.push_back(g.front());
+            if(g.empty()){
+                if(!edits.empty())flags.conflict(macroSite(*edits.back()));
+                edits.clear();
+                deleted=true;
+            }else if(n==1){
+                if(deleted)flags.conflict(macroSite(*g.front()));
+                edits.push_back(g.front());
+                deleted=false;
+            }
             chosen=&g;
         }
         selected.emplace(id,*chosen);
@@ -258,20 +328,27 @@ static string merge(const Block& base,const Versions& changes,const string& path
         if(n>1){
             for(size_t i=1;i<rows.size();++i)if(!same(group(i),stock)&&!same(group(i),*chosen)){
                 if(!depth)throw GEM_UNSUPPORTED;
-                partial=true;return string(top.raw);
+                flags.conflict(macroSite(base));return string(top.raw);
             }
             continue;
         }
         if(edits.size()<2)continue;
         if(!stock.empty()){
-            replacements[id]=merge(*stock.front(),edits,path,depth+1,partial);
+            if(base.open=='(' && base.head()=="define" && stock.front()->open=='{'){
+                Decisions field;
+                replacements[id]=merge(*stock.front(),edits,path,depth+1,field);
+                if(field.partial){
+                    if(field.notes.empty())flags.conflict(macroSite(base)+" / "+string(stock.front()->head()));
+                    else flags.absorb(field);
+                }
+            }else replacements[id]=merge(*stock.front(),edits,path,depth+1,flags);
         }else if(edits.front()->open=='{' && (lower(edits.front()->head())=="inventory"||
                 lower(edits.front()->head())=="box" || (lower(edits.front()->head())=="extender" &&
                 edits.front()->atoms.size()==2 && edits.front()->atoms[1]=="\"inventory\""))){
             Block blank;blank.open='{';blank.atoms=edits.front()->atoms;
-            replacements[id]=merge(blank,edits,path,depth+1,partial);
+            replacements[id]=merge(blank,edits,path,depth+1,flags);
         }else if(!std::all_of(edits.begin(),edits.end(),[&](auto p){return *p==*edits.back();})){
-            partial=true;
+            flags.conflict(macroSite(*edits.back()));
         }
     }
     bool onlyIncludes=!maximum.empty()&&std::all_of(maximum.begin(),maximum.end(),
@@ -321,11 +398,11 @@ static GemStatus run(GemBatch& batch,const string& path,SV source,const GemBytes
         if(!(b==original))changed.push_back(&b);
     }
     if(changed.empty())return GEM_PASS;
-    bool partial=false;
-    string result=merge(original,changed,path,0,partial);
+    Decisions flags;
+    string result=merge(original,changed,path,0,flags);
     unsigned limit=600000;
     auto output=parse(result,limit);
-    if(partial)batch.next->partial.insert(path);
+    flags.commit(batch,path);
     if(output==docs.back())return GEM_PASS;
     if(text(layers[count-1]).substr(0,3)=="\xef\xbb\xbf")result.insert(0,"\xef\xbb\xbf");
     add(batch,path,result);

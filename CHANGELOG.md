@@ -1,3 +1,29 @@
+## GEM Manager v17.5.0
+
+**Windows x64 · .NET Framework 4.8 · English / 简体中文**
+
+从下方下载 **GEMManager.exe** 即可，无需单独安装 DLL。应用模组列表前请退出游戏和编辑器。
+
+- **双列差异**：可在原版、来源模组、合并预览和已应用补丁之间切换。长脚本分块比对、分页显示，按 F7 / Shift+F7 跨页跳转。大范围改写可能按整段标记，不影响补丁内容。
+- **补丁审查**：应用后，带锁的补丁显示在排序末尾。双击可以检查实际写入的文件，区分直接覆盖和新增文件。更改排序后旧补丁自动隐藏。
+- **拓展模组**：支持条件修改、片段合并、创建脚本、指定导入位置及去重。可把普通模组导出为文件夹或 ZIP，选择保留原生兼容副本。
+- **宏和任务**：改进宏参数合并与冲突提示，支持部分原版任务记录和菜单导入的合并。请在游戏中确认任务及菜单兼容性。
+
+Download **GEMManager.exe** from Assets. No separate DLL is needed. Close the game and editor before applying a load order.
+
+- **Side-by-side diff:** Compare base files, source mods, previews and the installed patch. Large scripts use paged views with F7 / Shift+F7 navigation. Dense rewrites may appear as grouped changes; this does not affect patch generation.
+- **Patch inspection:** Double-click the locked final row to inspect installed files and distinguish overrides from new files. Changing the load order hides the previous patch.
+- **Extensions:** Use conditional edits, sparse fragments, new scripts and ordered, deduplicated includes. Export a mod to a folder or ZIP with optional native fallback copies.
+- **Macros and missions:** Improved macro argument merging and conflict reports. Supported stock mission records and menu includes can now be merged. Test mission and menu compatibility in game.
+
+[中文使用说明](https://github.com/AIRsLight/GEM-Manager/blob/v17.5.0/desktop/README.md) · [English guide](https://github.com/AIRsLight/GEM-Manager/blob/v17.5.0/README.md#quick-start) · [拓展协议 / Extensions](https://github.com/AIRsLight/GEM-Manager/blob/v17.5.0/docs/extensions.md)
+
+**GEMManager.exe SHA-256**
+
+```text
+4bb84502d79b86c8781404bdbf57a4f46ee0a16dac305146d1b72eca2e906aca
+```
+
 ## GEM Manager v17.0.0
 
 **Windows x64 · .NET Framework 4.8 · English / 简体中文**

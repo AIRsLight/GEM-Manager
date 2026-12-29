@@ -114,7 +114,7 @@ partial class Main {
         if(f.RelatedMods!=null){foreach(string id in f.RelatedMods)yield return id;yield break;}
         if(f.ModId!=null){yield return f.ModId;yield break;}
         if(f.Origin!=null&&result!=null&&result.Paths.TryGetValue(f.Origin,out var file)&&file.Merged)
-            foreach(var i in file.Providers)yield return result.Mods[i].Id;
+            foreach(var i in file.AllSources)yield return result.Mods[i].Id;
     }
     void PublishChecks(List<Finding> items=null){
         if(items!=null)scriptFindings=items;
@@ -144,17 +144,21 @@ partial class Main {
         if(counts[2]>0)yield return (counts[2]+" "+T("提示","hints"),Blue);
     }
     static string Counts(IEnumerable<Finding> results)=>string.Join("  ·  ",CountParts(results).Select(p=>p.text));
+    IEnumerable<Finding> IssuesFor(string id){
+        if(id==null||id!=appliedPatch)return byMod[id??""];
+        return checks.Where(f=>f.Patch!=null||f.Origin!=null&&result?.Patch.ContainsKey(f.Origin)==true);
+    }
     void UpdateRow(Row entry){
-        var issues=byMod[entry.Id];
+        var issues=IssuesFor(entry.Id);
         var label=new CheckLabel();
         var version=issues.FirstOrDefault(f=>f.IsVersion);
-        if(version!=null)label.Add(version.Short+" "+mods[entry.Id].Compatibility.Range,version.Tone);
+        if(version!=null)label.Add(version.Short+" "+entry.Item.Compatibility.Range,version.Tone);
         var req=issues.FirstOrDefault(f=>f.Short!=null&&!f.IsVersion);
         if(req!=null)label.Add(req.Short,req.Tone);
         label.AddCounts(issues.Where(f=>f.Short==null));
         if(scanning||checkingRules!=null)label.Add(T("检查中…","Scanning…"),Dim);
         else if(failure!="")label.Add(failure,Yellow);
-        else if(mods[entry.Id].Issue!=""||result==null||result.Unchecked.Contains(ids.IndexOf(entry.Id)))label.Add(T("未完整检查","Incomplete"),Yellow);
+        else if(entry.Item.Issue!=""||result==null||!entry.IsPatch&&result.Unchecked.Contains(ids.IndexOf(entry.Id)))label.Add(T("未完整检查","Incomplete"),Yellow);
         else if(label.Inlines.Count==0)label.Add(T("未发现问题","No issues found"),Green);
         string tip=InlineText(label)+"\n"+T("点击查看此模组的检查结果","Click to view this mod’s diagnostics");
         foreach(var f in issues.Take(3))tip+="\n"+f.Location+"  "+f.Message;
@@ -168,7 +172,7 @@ partial class Main {
             label.Add(T("检查中…","Scanning…"),Dim);
         }
         else if(scanning||ids.Count==0)label.Add(progressText,Dim);
-        else if(checkingRules!=null)label.Add(T("检查按钮占位…","Checking button slots…"),Dim);
+        else if(checkingRules!=null)label.Add(T("检查兼容性…","Checking compatibility…"),Dim);
         else if(failure!="")label.Add(failure,Yellow);
         else label.AddCounts(checks);
         if(label.Inlines.Count==0)label.Add(T("未发现问题","No issues found"),Green);
@@ -193,7 +197,7 @@ partial class Main {
     }
     void ShowReport(){
         var previous=Findings.SelectedItem as Finding;
-        var candidates=K("Linked").IsChecked==true?byMod[Selected(order)??""]:checks.AsEnumerable();
+        var candidates=K("Linked").IsChecked==true?IssuesFor(Selected(order)):checks.AsEnumerable();
         int kind=C("Kind").SelectedIndex;
         if(kind==10)candidates=ids.Where(id=>K("Linked").IsChecked!=true||id==Selected(order)).Select(id=>mods[id])
             .Where(m=>m.Compatibility!=null).Select(m=>m.Compatibility.Report(m)).OrderBy(f=>f.Level);
@@ -209,28 +213,32 @@ partial class Main {
     void FindingSelection(){
         var f=Findings.SelectedItem as Finding;
         var sourceLine=f?.HasSource==true;
-        B("Details").Content=T("查看对应行","View line");
-        B("Details").IsEnabled=sourceLine;
+        bool macro=f!=null&&(f.Group==T("宏冲突","Macro conflict")||MissionMerge.IsMi(f.Path));
+        B("Details").Content=macro?T("查看脚本","View script"):T("查看对应行","View line");
+        B("Details").IsEnabled=sourceLine||macro;
         L("FileName").Text=f?.Location??(scanning?T("后台检查中…","Scanning…"):T("没有匹配的记录","No matching results"));
         var detail=f?.Message??(failure!=""?failure:T("仅按本地 mod.info 声明检查依赖。","Only local mod.info requirements are used."));
         L("Providers").Text=detail;
         L("Providers").ToolTip=f?.Summary??detail;
     }
     void OpenFinding(){
-        if(!(Findings.SelectedItem is Finding f)||!f.HasSource)return;
+        if(!(Findings.SelectedItem is Finding f))return;
+        if((f.Group==T("宏冲突","Macro conflict")||MissionMerge.IsMi(f.Path))&&result!=null&&result.Paths.TryGetValue(f.Path,out var entry)){
+            ReviewScript(entry);return;
+        }
+        if(!f.HasSource)return;
         var dlg=Dialog(f.Location,940,660);
         var panel=new DockPanel{Margin=new Thickness(16),Background=Win.Background};dlg.Content=panel;
         var head=Caption(f.Summary);head.Foreground=ColorBrush(f.Tone);Docked(panel,head);
         var preview=new ScriptView();panel.Children.Add(preview);
         dlg.Loaded+=async(s,e)=>{
             try{
+                int from=Math.Max(0,f.Line-9);
                 var src=await Task.Run(()=>{
                     var lines=Encoding.UTF8.GetString(f.Patch??f.Source.Read()).Replace("\r\n","\n").Replace('\r','\n').Split('\n');
-                    int from=Math.Max(0,f.Line-9);
-                    return string.Join("\n",lines.Skip(from).Take(45).Select((line,i)=>
-                        (from+i+1==f.Line?"▶ ":"  ")+(from+i+1).ToString().PadLeft(5)+"   "+(line.Length>1500?line.Substring(0,1500)+"…":line)));
+                    return string.Join("\n",lines.Skip(from).Take(45).Select(line=>line.Length>1500?line.Substring(0,1500)+"…":line));
                 });
-                if(dlg.IsVisible)preview.Display(src,1);
+                if(dlg.IsVisible)preview.Display(src,1,from+1,f.Line);
             }catch(Exception ex){if(dlg.IsVisible)preview.Display(ex.Message,3);}
         };
         dlg.ShowDialog();

@@ -62,6 +62,13 @@
       <Border DockPanel.Dock="Right" Background="{Binding Tint}" CornerRadius="4" Padding="5,2" VerticalAlignment="Center" Margin="4,0,0,0">
        <TextBlock Text="{Binding Badge}" Foreground="{Binding Tone}" FontSize="11"/>
       </Border>
+      <Border DockPanel.Dock="Left" Visibility="{Binding ExtensionVisible}" ToolTip="{Binding ExtensionTip}" Background="#392F55" CornerRadius="4" Padding="5,1" Margin="0,0,6,0" VerticalAlignment="Center">
+       <TextBlock Text="{Binding ExtensionLabel}" Foreground="#CFBBFF" FontWeight="SemiBold" FontSize="11"/>
+      </Border>
+      <Path DockPanel.Dock="Left" Visibility="{Binding PatchLockVisible}" ToolTip="{Binding PatchLockTip}" AutomationProperties.Name="{Binding PatchLockTip}"
+            Width="14" Height="16" Margin="0,0,6,0" VerticalAlignment="Center" Stroke="{Binding Tone}" Fill="Transparent"
+            StrokeThickness="1.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+            Data="M3.75,6.5 V4.5 A3.25,3.25 0 0 1 10.25,4.5 V6.5 M3,6.5 H11 Q12.5,6.5 12.5,8 V13 Q12.5,14.5 11,14.5 H3 Q1.5,14.5 1.5,13 V8 Q1.5,6.5 3,6.5 Z M7,9.5 V11.5"/>
       <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
      </DockPanel>
      <TextBlock Text="{Binding Detail}" Height="19" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource Muted}"/>
@@ -91,6 +98,16 @@
  <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#30546A"/>
  <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="#293C50"/>
  <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="#EAF3FF"/>
+ <DataTemplate x:Key="ScriptSource">
+  <Grid ToolTip="{Binding Tip}" MaxWidth="720">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <TextBlock Text="{Binding Number}" FontWeight="SemiBold" Foreground="#92B5DE" Margin="0,0,9,0"/>
+   <TextBlock Grid.Column="1" Text="{Binding Name}" FontWeight="SemiBold" Foreground="#F0F5FC" TextTrimming="CharacterEllipsis"/>
+   <Border Grid.Column="2" BorderBrush="#53677B" BorderThickness="1,0,0,0" Margin="12,0,0,0" Padding="10,0,0,0">
+    <TextBlock Text="{Binding Origin}" Foreground="{Binding Tone}" FontSize="12" MaxWidth="215" TextTrimming="CharacterEllipsis"/>
+   </Border>
+  </Grid>
+ </DataTemplate>
  <Style TargetType="ComboBox">
   <Setter Property="MinHeight" Value="31"/><Setter Property="Foreground" Value="#E4EDF7"/><Setter Property="MinWidth" Value="119"/>
   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ComboBox">
@@ -127,6 +144,18 @@
     <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="#495B70" CornerRadius="4" Margin="1"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
     <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0"/></Track.IncreaseRepeatButton>
    </Track>
+  </ControlTemplate></Setter.Value></Setter>
+  </Trigger>
+  <Trigger Property="Orientation" Value="Horizontal"><Setter Property="Height" Value="10"/>
+  <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="ScrollBar">
+   <Border Background="#101721">
+    <Track x:Name="PART_Track" Orientation="Horizontal">
+     <Track.DecreaseRepeatButton><RepeatButton Command="ScrollBar.PageLeftCommand" Opacity="0"/></Track.DecreaseRepeatButton>
+     <Track.Thumb><Thumb><Thumb.Template><ControlTemplate TargetType="Thumb"><Border Background="#495B70" CornerRadius="4" Margin="1"/></ControlTemplate></Thumb.Template></Thumb></Track.Thumb>
+     <Track.IncreaseRepeatButton><RepeatButton Command="ScrollBar.PageRightCommand" Opacity="0"/></Track.IncreaseRepeatButton>
+    </Track>
+   </Border>
+   <ControlTemplate.Triggers><Trigger Property="IsEnabled" Value="False"><Setter TargetName="PART_Track" Property="Visibility" Value="Hidden"/></Trigger></ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
   </Trigger></Style.Triggers>
  </Style>
@@ -170,6 +199,7 @@
      <TextBox Name="Find"/>
      <TextBlock Name="FindHint" Style="{StaticResource Info}" Margin="10,0" IsHitTestVisible="False"/>
     </Grid>
+    <Button Name="LibExport" DockPanel.Dock="Bottom" Margin="0,7,0,0" Foreground="#D5C4FF" BorderBrush="#504467" Background="#292539"/>
     <UniformGrid Columns="2" DockPanel.Dock="Bottom" Margin="-4,11,-4,0"><Button Name="LibInspect"/><Button Name="Toggle"/></UniformGrid>
     <TextBlock Name="LibraryHint" DockPanel.Dock="Bottom" Style="{StaticResource Info}" Margin="0,8,0,0"/>
     <Grid><ListBox Name="Library"/>
@@ -183,13 +213,16 @@
     <DockPanel DockPanel.Dock="Top" Margin="0,0,-4,0"><Button Name="Clear" DockPanel.Dock="Right"/><Button Name="Inspect" DockPanel.Dock="Right"/><TextBlock Name="OrderTitle" Style="{StaticResource Head}"/></DockPanel>
     <TextBlock Name="Priority" Style="{StaticResource Info}" DockPanel.Dock="Top" Margin="0,13,0,10"/>
     <Button Name="FixOrder" DockPanel.Dock="Top" Margin="0,0,0,8" Visibility="Collapsed" Foreground="#FFC277"/>
-    <TextBlock Name="Patch" DockPanel.Dock="Bottom" Margin="0,11,0,0" Style="{StaticResource Info}"/>
+    <Button Name="OrderExport" DockPanel.Dock="Bottom" Margin="0,7,0,0" Foreground="#D5C4FF" BorderBrush="#504467" Background="#292539"/>
     <Border Background="#222C3A" DockPanel.Dock="Bottom" CornerRadius="7" Padding="11" Margin="0,12,0,0">
      <StackPanel><TextBlock Name="ModName" FontWeight="SemiBold"/><TextBlock Name="Counts" Style="{StaticResource Info}" Margin="0,6,0,4"/>
      <TextBlock Name="Relations" Style="{StaticResource Info}" TextWrapping="Wrap" MaxHeight="54"/></StackPanel>
     </Border>
     <DockPanel DockPanel.Dock="Bottom" Margin="-4,9,-4,0" LastChildFill="False"><Button Name="Remove" DockPanel.Dock="Right"/><Button Name="Up"/><Button Name="Down"/></DockPanel>
-    <Grid><ListBox Name="Order"/><Border Name="Insert" IsHitTestVisible="False" Visibility="Collapsed" Height="3" VerticalAlignment="Top" Background="{StaticResource Accent}" CornerRadius="2"/></Grid>
+    <Grid>
+     <ListBox Name="Order"/>
+     <Border Name="Insert" IsHitTestVisible="False" Visibility="Collapsed" Height="3" VerticalAlignment="Top" Background="{StaticResource Accent}" CornerRadius="2"/>
+    </Grid>
    </DockPanel>
   </Border>
   <Border Grid.Column="4" Style="{StaticResource Panel}">
@@ -240,6 +273,24 @@
    </Border>
    <TextBlock Name="StartupPhase" HorizontalAlignment="Center" Foreground="{StaticResource Muted}"/>
   </StackPanel>
+ </Grid>
+ <Grid Name="ApplyLayer" Grid.Row="1" Grid.RowSpan="2" Background="#AF0A0F16" Visibility="Collapsed" KeyboardNavigation.TabNavigation="Cycle">
+  <Border Width="492" HorizontalAlignment="Center" VerticalAlignment="Center" Background="#192330" BorderThickness="1" BorderBrush="#3B5266" CornerRadius="12" Padding="24">
+   <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+    <TextBlock Name="ApplyTitle" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,14"/>
+    <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto" MaxHeight="280" Name="ApplyScroll">
+     <TextBlock Name="ApplyNotes" TextWrapping="Wrap" TextTrimming="None" Foreground="#C5D4E4" LineHeight="22"/>
+    </ScrollViewer>
+    <StackPanel Grid.Row="2" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,20,-4,0" Name="ApplyActions">
+     <Button Name="ApplyCancel" MinWidth="88"/>
+     <Button Name="ApplyConfirm" MinWidth="100" Background="{StaticResource Accent}" Foreground="#132B28" FontWeight="SemiBold"/>
+    </StackPanel>
+    <Border Name="ApplyTrack" Grid.Row="2" Height="4" Margin="0,20,0,0" Background="#2E4053" CornerRadius="2" ClipToBounds="True" Visibility="Collapsed">
+     <Border Name="ApplyBar" Width="138" HorizontalAlignment="Left" CornerRadius="2" Background="{StaticResource Accent}"/>
+    </Border>
+   </Grid>
+  </Border>
  </Grid>
  <Canvas Name="Overlay" Grid.RowSpan="3" IsHitTestVisible="False" ClipToBounds="True">
   <Border Name="Ghost" Visibility="Collapsed" CornerRadius="8" Background="#F12C4151" BorderBrush="#63DEBC" BorderThickness="1" Padding="14,10">

@@ -44,14 +44,15 @@ int main() {
     h.data = {{{path,"{root {a 0} {b 0} {c 0}}"}, {root,"{visions}"}},
               {{path,"{root {a 4} {b 1} {c 0}}"}, {ext,"{one}"}},
               {{path,"{root {a 7} {b 0} {c 2}}"}}};
-    const char* first[]{"/SET\\sample.set",ext,"other/never.dll"};
+    h.data[1]["extensions/manifest.gem"]=R"({extension {patch "/set/vision/vision.set" {append "visions" (include "/gem_extensions/vision/one.inc")}}})";
+    const char* first[]{"/SET\\sample.set",ext,"extensions/manifest.gem"};
     const char* second[]{path};
     GemLayer mods[]{{first,3},{second,1}};
     GemReport r{};
     auto apply = [&](uint64_t rev) {
         return gem_reapply(s,rev,GEM_OFFLINE_SHARED_VIEW,mods,2,readLayer,&h,&r);
     };
-    assert(apply(1) == GEM_OK && r.outputs == 2 && r.registrations == 1 && r.conflicts == 1);
+    assert(apply(1) == GEM_OK && r.outputs == 2 && r.includes == 1 && r.conflicts == 1);
     auto* held = gem_acquire_for(s,1);
     const char* outputs[]{root,"/SET\\sample.set"};
     GemLayer mounted{outputs,2};
@@ -118,6 +119,8 @@ int main() {
     first[0] = "set/../escape.set";
     assert(apply(9) == GEM_INVALID && !gem_acquire(s));
     const char* item = "set/stuff/body/test";
+    mods[1].count=1;
+    h.data[0][item]="{item {inventory {size 1 1}}}";
     first[0] = second[0] = item;
     h.data[1][item] = "{item {tag 2} {inventory {size 4 5} {weight 1}}}";
     h.data[2][item] = "{item {mass 9} {inventory {size 2 2}}}";
@@ -129,9 +132,10 @@ int main() {
     gem_release(next);
     first[1] = "extensions/manifest.gem";
     first[2] = "set/custom.inc";
-    h.data[2][first[1]] = R"({extension {register "vision" {file "/set/custom.inc"}}})";
+    mods[1].count=3;
+    h.data[2][first[1]] = R"({extension {patch "/set/vision/vision.set" {append "visions" (include "/set/custom.inc")}}})";
     h.data[2][first[2]] = "{new_vision}";
-    assert(apply(11) == GEM_OK && r.registrations == 1);
+    assert(apply(11) == GEM_OK && r.includes == 1);
     next = gem_acquire_for(s,11);
     assert(get(next,root).find("/set/custom.inc") != string::npos);
     gem_release(next);

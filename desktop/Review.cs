@@ -6,14 +6,24 @@ using static GEM.Texts;
 namespace GEM {
 class Entry {
     public string Key;
-    public string Explanation;
+    public string Explanation,MacroNotes;
+    public string MissionNote;
+    public string ConflictSite=>MacroNotes==null?"":" · "+MacroNotes.Split('\n')[0]+(MacroNotes.Contains("\n")?" …":"");
     public List<int> Providers=new List<int>();
+    public readonly HashSet<int> NativeCopies=new HashSet<int>();
+    public IEnumerable<int> ActiveProviders=>Providers.Where(i=>!NativeCopies.Contains(i));
+    public int[] Extensions=Array.Empty<int>();
+    public IEnumerable<int> AllSources=>Providers.Union(Extensions).OrderBy(i=>i);
     public HashSet<int> Lost=new HashSet<int>();
     public int Last=>Providers.Last();
-    public bool Merged,Partial,Fallback;
+    public bool Merged,Partial,Fallback,Compared,NewInPatch;
+    public string PatchStatus=>NewInPatch?T("新增文件","New file"):T("直接覆盖","Direct override");
+    public string PatchExplanation=>NewInPatch
+        ?T("新增文件：原版和前面的模组都没有这个路径。","New file: neither the base game nor an earlier mod supplies this path.")
+        :T("直接覆盖：游戏最后加载补丁，使用这份完整文件替代同路径的原版或模组文件。","Direct override: the game loads this patch last, replacing the entire file at this path.");
     public bool Different=>Lost.Count!=0;
-    public string Decision=>Merged?(Partial?T("部分合并","Partial merge"):T("生成合并","Merged")):Providers.Count==1?T("原文件","Original"):Different?T("原生优先","Native priority"):T("相同副本","Identical");
-    public string Status(int i)=>Lost.Contains(i)?T("被覆盖","Overridden"):i==Last&&Different?T("覆盖其他","Overrides"):Providers.Count>1?T("相同副本","Identical"):T("单一来源","One source");
+    public string Decision=>Merged?(Partial?T("部分合并","Partial merge"):T("生成合并","Merged")):Partial?T("冲突覆盖","Conflict override"):Providers.Count==1?T("原文件","Original"):Different?T("原生优先","Native priority"):T("相同副本","Identical");
+    public string Status(int i)=>NativeCopies.Contains(i)?T("原生兼容副本","Native fallback"):Lost.Contains(i)?T("被覆盖","Overridden"):i==Last&&Different?T("覆盖其他","Overrides"):Providers.Count-NativeCopies.Count>1?T("相同副本","Identical"):T("单一来源","One source");
 }
 class Review {
     public Mod[] Mods;
@@ -21,19 +31,31 @@ class Review {
     public Dictionary<string,byte[]> Patch=new Dictionary<string,byte[]>();
     public List<Dictionary<string,Resource>> Layers=new List<Dictionary<string,Resource>>();
     public ModInventory[] Inventories;
+    public readonly Dictionary<int,(int hit,int skipped)> Conditions=new Dictionary<int,(int,int)>();
+    public readonly List<(int layer,string pattern)> MissionFallbacks=new List<(int,string)>();
     public readonly HashSet<int> Unchecked=new HashSet<int>();
+    public readonly List<Finding> MissionFindings=new List<Finding>();
     public int[] Lost,Won,Total,Combined,FinalLost,FinalWon;
     public bool Native;
     public int Fallback;
     public string[] Warnings;
     string branch;
-    public string Chain(Entry e)=>string.Join("  →  ",e.Providers.Select(i=>Mods[i].Name))+(e.Merged?"  →  "+T("合并补丁","Merge patch"):"");
+    public string Chain(Entry e)=>string.Join("  →  ",e.AllSources.Select(i=>Mods[i].Name+
+        (e.NativeCopies.Contains(i)?T(" [拓展优先]"," [EXT first]"):e.Extensions.Contains(i)?T(" [拓展]"," [EXT]"):"")))+(e.Merged?"  →  "+T("合并补丁","Merge patch"):"");
     public byte[] Source(Entry e,int i)=>Layers[i][e.Key].Read();
     public byte[] Final(Entry e)=>e.Merged?Patch[e.Key]:Source(e,e.Last);
     public string Explain(Entry e){
+        string prefix=e.NativeCopies.Count==0?"":T("拓展优先：以下模组提供的同路径原生兼容副本不参与合并：","Extension priority: ignored native compatibility copies from ")+
+            string.Join(", ",e.NativeCopies.OrderBy(i=>i).Select(i=>Mods[i].Name))+" · ";
+        return prefix+ExplainResult(e);
+    }
+    string ExplainResult(Entry e){
+        if(e.MissionNote!=null)return e.MissionNote;
         if(e.Merged){
             string rule="";
-            if(e.Key=="set/registry/unit.reg")
+            if(e.Extensions.Length>0)
+                rule=T("按当前排序编译拓展清单。拓展指令不会写入游戏脚本。","Compiled extension declarations in load order. No manager directives are emitted.");
+            else if(e.Key=="set/registry/unit.reg")
                 rule=T("按单位名合并。混合表保留外部引用和成组的重名行。","Merged by unit ID. Mixed tables retain includes and repeated row groups.");
             else if(e.Key=="set/breed/presets/perks/specialties.inc"||e.Key=="set/breed/presets/perks/skills.inc")
                 rule=T("按宏名和字段合并，缺失的原版字段视为删除。","Merged by definition and field. Missing stock fields count as deletions.");
@@ -41,9 +63,10 @@ class Review {
                 rule=T("按引用与相邻位置合并，保留高优先级顺序。","Merged includes at their anchors, respecting higher-priority order.");
             else rule=T("合并独立的 GEM 节点；冲突字段或不可拆分的块按修改优先级选择。","Merged independent GEM nodes; competing edits to fields or indivisible blocks use mod priority.");
             if(e.Partial)rule=T("部分合并：存在竞争修改，冲突字段或整个逻辑块采用较高优先级的修改。请查看最终内容。","Partial merge: competing edits use the higher-priority field or entire logic block. Inspect the final text.");
-            return (rule+" "+T("已生成合并预览，应用后使用末位补丁。","Merged preview ready. Apply to use the patch loaded last.")).Trim();
+            return (rule+e.ConflictSite+" "+T("已生成合并预览，应用后使用末位补丁。","Merged preview ready. Apply to use the patch loaded last.")).Trim();
         }
         if(!e.Different)return View.Tip(e.Decision);
+        if(e.Partial)return T("存在竞争修改，按优先级取舍后结果与末位文件一致。最终来源：","Conflicting edits resolve to the last file. Final provider: ")+Mods[e.Last].Name+e.ConflictSite;
         string reason=Native?T("本轮按原生规则处理。","Native mode is active."):e.Explanation??
             (e.Fallback?T("无法可靠对齐结构或校验引用，整份文件按原生优先级处理。","Structure or references could not be verified. Using native priority."):
             T("比较后结果与末位文件相同，不需要额外补丁。","The result matches the last file. No extra patch is required."));
@@ -82,35 +105,52 @@ class Review {
                 }
             }
             r.Layers.Add(layer);
-            foreach(string key in layer.Keys.Where(Files.Script)){
+            foreach(string key in layer.Keys.Where(k=>Files.Script(k)||MissionMerge.IsMi(k))){
                 if(!r.Paths.TryGetValue(key,out var e))r.Paths[key]=e=new Entry{Key=key};
                 e.Providers.Add(i);
                 r.Total[i]++;
             }
         }
+        if(r.Native&&mods.Any(m=>m.HasManifest))alerts.Add(T("原生模式：拓展清单不生效。","Native mode: extension manifests are inactive."));
         r.Warnings=alerts.ToArray();
         using var engine=new Core();
         token.ThrowIfCancellationRequested();
-        if(!r.Native&&n>0)r.Patch=engine.Merge(game,r.Layers,packages,out r.Fallback,token);
+        if(!r.Native&&n>0)r.Patch=engine.Merge(game,r,packages,out r.Fallback,token);
+        MissionMerge.Run(game,r,packages,engine.Missions,token);
         foreach(var key in r.Patch.Keys){
             if(!r.Paths.TryGetValue(key,out var e))r.Paths[key]=e=new Entry{Key=key};
             e.Merged=true;
-            foreach(int i in e.Providers)r.Combined[i]++;
+            e.NewInPatch=e.Providers.Count==0&&!engine.HasStockFile(key);
+            if(!MissionMerge.IsMi(key))e.Extensions=engine.Contributors(key);
+            if(e.Extensions.Length>0&&!MissionMerge.IsMi(key)){
+                e.Partial=engine.Rule(key)==1;
+                if(e.Partial)e.MacroNotes=engine.MacroNotes(key);
+            }
+            foreach(int i in e.ActiveProviders.Union(e.Extensions))r.Combined[i]++;
         }
         foreach(var e in r.Paths.Values.Where(x=>x.Providers.Count>1)){
             token.ThrowIfCancellationRequested();
-            var winner=packages.Read(r.Layers[e.Last][e.Key]);
-            foreach(int i in e.Providers.Take(e.Providers.Count-1))
-                if(!winner.SequenceEqual(packages.Read(r.Layers[i][e.Key]))){e.Lost.Add(i);r.Lost[i]++;}
-            if(e.Different)r.Won[e.Last]++;
-            if(e.Different&&!r.Native){
+            byte[] winner=null;
+            if(!e.Compared&&e.Providers.Count-e.NativeCopies.Count>1){
+                int last=e.ActiveProviders.Last();
+                winner=packages.Read(r.Layers[last][e.Key]);
+                foreach(int i in e.ActiveProviders.Where(i=>i!=last))
+                    if(!winner.SequenceEqual(packages.Read(r.Layers[i][e.Key])))e.Lost.Add(i);
+            }
+            foreach(int i in e.Lost)r.Lost[i]++;
+            if(e.Different)r.Won[e.ActiveProviders.Last()]++;
+            if(e.Different&&!r.Native&&!MissionMerge.IsMi(e.Key)){
                 var rule=engine.Rule(e.Key);
                 e.Partial=rule==1;e.Fallback=rule==2;
+                if(e.Partial)e.MacroNotes=engine.MacroNotes(e.Key);
             }
             if(e.Different&&!e.Merged){
                 r.FinalWon[e.Last]++;
                 foreach(int i in e.Lost)r.FinalLost[i]++;
-                if(!r.Native)e.Explanation=engine.Explain(e,mods,winner);
+                if(!r.Native&&!MissionMerge.IsMi(e.Key))e.Explanation=engine.Explain(e,mods,winner);
+                else if(!r.Native&&e.Explanation==null&&MissionMerge.IsMi(e.Key))
+                    e.Explanation=MissionMerge.Target(e.Key)?T("结果与末位任务一致，不另写补丁。","The result matches the last mission."):
+                        T("任务片段不是任务入口，同路径按原生优先级整份覆盖。","Mission fragments retain native whole-file priority.");
             }
         }
         return r;
