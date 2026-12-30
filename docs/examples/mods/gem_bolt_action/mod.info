@@ -1,0 +1,6 @@
+{mod
+    {name "GEM 02 - 栓动步枪 / Bolt-Action Rifles"}
+    {desc "调整栓动步枪预设。与 GEM 01 同用时不重复加伤害。Requires GEM Manager 17.13+ with merging enabled. Defers the damage bonus to GEM 01 if present."}
+    {minGameVersion "1.069"}
+    {maxGameVersion "any"}
+}

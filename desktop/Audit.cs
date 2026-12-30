@@ -164,8 +164,8 @@ class Audit {
             }
         }
     }
-    void Add(Severity level,string group,string message,string key="",int line=0,string owner=null,string origin=null,string modId=null){
-        if(Items.Count>=10000){if(Items.Count==10000)Items.Add(new Finding{Group="GEM",Level=Severity.Warning,Message=T("仅列出前 10000 项","First 10,000 results shown")});return;}
+    Finding Add(Severity level,string group,string message,string key="",int line=0,string owner=null,string origin=null,string modId=null){
+        if(Items.Count>=10000){if(Items.Count==10000)Items.Add(new Finding{Group="GEM",Level=Severity.Warning,Message=T("仅列出前 10000 项","First 10,000 results shown")});return null;}
         sourceIds.TryGetValue(origin??key,out var id);
         var item=new Finding{Level=level,Group=group,Message=message,Path=key,Line=line,Owner=owner??Owner(key),ModId=modId??id};
         item.Origin=origin??key;
@@ -174,6 +174,7 @@ class Audit {
             else if(current.TryGetValue(key,out var source)||baseSources.TryGetValue(key,out source))item.Source=source;
         }
         Items.Add(item);
+        return item;
     }
     void Track(string path,Doc d,bool stock){
         if(stock&&current.ContainsKey(path)){
@@ -199,7 +200,7 @@ class Audit {
     }
     void ReadScript(PackageSession session,string k,Resource res,bool stock){
         cancel.ThrowIfCancellationRequested();
-        if((bytes+=res.Size)>536870912)throw new InvalidDataException(T("扫描文本超过 512 MiB","Scan exceeded 512 MiB of text"));
+        if((bytes+=res.Size)>536870912)throw Failure(msg=>new InvalidDataException(msg),"扫描文本超过 512 MiB","Scan exceeded 512 MiB of text");
         try{
             // Resources belong to a single validated index snapshot. Never cache merged
             // output or localized syntax errors. Resolve references against the new order.
@@ -245,6 +246,12 @@ class Audit {
     // Follow only unconditional, literal top-level includes. Definitions in
     // unrelated roots or nested scopes do not share a visible namespace.
     void CheckMacroScopes(){
+        FindingSite Site(Ref r){
+            var site=new FindingSite{Name=r.Value,Owner=Owner(r.File),Path=r.File,Line=r.Line};
+            if(patch.TryGetValue(r.File,out var bytes))site.Patch=bytes;
+            else if(current.TryGetValue(r.File,out var src)||baseSources.TryGetValue(r.File,out src))site.Source=src;
+            return site;
+        }
         bool Added(Ref r)=>current.ContainsKey(r.File)&&
             (!originalNames.TryGetValue(r.File,out var before)||!before.Contains(r.Key));
         var reported=new HashSet<string>();
@@ -265,13 +272,15 @@ class Audit {
                         continue;
                     }
                     if(!added&&!prev.changed)continue;
-                    if(!reported.Add(prev.site.File+"\n"+r.File+"\n"+r.Value))continue;
+                    if(!reported.Add(prev.site.File+":"+prev.site.Line+"\n"+r.File+":"+r.Line+"\n"+r.Value))continue;
                     var target=added?r:prev.site;
                     var other=added?prev.site:r;
-                    Add(Severity.Warning,T("宏重名","Duplicate macro"),
+                    var warning=Add(Severity.Warning,T("宏重名","Duplicate macro"),
                         r.Value+T(" · 同一引用链另有定义："," · Also defined in the same include tree: ")+
                         other.File+":"+other.Line+" · "+root.Key,target.File,target.Line,
                         origin:current.ContainsKey(target.File)?target.File:root.Key);
+                    warning?.Link(Site(target));
+                    warning?.Link(Site(other));
                 }
             }
             Walk(root.Key,false,0);

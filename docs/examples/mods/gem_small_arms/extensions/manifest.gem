@@ -1,0 +1,11 @@
+{extension
+    ; Only the rifle root and sniper folder, not rifle grenades or AT rifles.
+    {patch "regex:/set/stuff/rifle/(?:sniper/)?[^/]+"
+        {modify "/" {each_arg "human health" "damage" {add $config.bonus}}}
+    }
+    {when {config "scope" "infantry"}
+        {patch "regex:/set/stuff/(pistol|smg)/[^/]+"
+            {modify "/" {each_arg "human health" "damage" {add $config.bonus}}}
+        }
+    }
+}

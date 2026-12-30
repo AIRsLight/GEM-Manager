@@ -1,6 +1,7 @@
 #include "gem_core.h"
 #include <windows.h>
 #include <algorithm>
+#include <intrin.h>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -15,6 +16,7 @@ using SV = std::string_view;
 constexpr uint32_t MiB = 1024 * 1024;
 constexpr uint32_t maxFile = 8 * MiB;
 constexpr uint32_t maxTotal = 64 * MiB;
+constexpr uint32_t maxScripts = 4096;
 
 static bool allowed(SV path) {
     auto begins = [path](SV prefix) { return path.substr(0, prefix.size()) == prefix; };
@@ -49,7 +51,8 @@ static string canonicalPath(const char* path) {
         } else {
             if (!(c >= 'a' && c <= 'z') && !(c >= '0' && c <= '9') &&
                 SV("_!()[]+ -").find(c) == SV::npos && !(part && c == '.') &&
-                !(c == '.' && !part && result.rfind("set/stuff/",0) == 0 && std::string_view(path) == ".presets"))
+                !(c == '.' && !part && ((result.rfind("set/stuff/",0) == 0 && SV(path) == ".presets") ||
+                    (result.rfind("extensions/set/stuff/",0) == 0 && SV(path) == ".presets.gem"))))
                 throw GEM_INVALID;
             ++part;
         }
@@ -149,7 +152,7 @@ static void check(SV data) {
 
 static void add(GemBatch& b, string path, SV data) {
     auto& next = *b.next;
-    if (next.files.size() >= 1024 || next.bytes + data.size() > maxTotal || data.size() > maxFile)
+    if (next.files.size() >= maxScripts || next.bytes + data.size() > maxTotal || data.size() > maxFile)
         throw GEM_LIMIT;
     check(data);
     if (!next.files.emplace(std::move(path), data).second) throw GEM_DUPLICATE;

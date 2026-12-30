@@ -37,6 +37,47 @@
    </ControlTemplate.Triggers>
   </ControlTemplate></Setter.Value></Setter>
  </Style>
+ <DataTemplate x:Key="FolderIcon">
+  <Path Width="18" Height="17" Stroke="#70DCC0" StrokeThickness="1.45" StrokeLineJoin="Round"
+        Data="M1,14 V3 Q1,2 2,2 H7 L9,4 H15 Q16,4 16,5 V6 M1,14 L3,7 H17 L15,14 Q15,15 14,15 H2 Q1,15 1,14 Z"/>
+ </DataTemplate>
+ <Style x:Key="FolderButton" TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
+  <Setter Property="Padding" Value="10,7"/>
+  <Setter Property="Margin" Value="8,0,0,0"/>
+  <Setter Property="Foreground" Value="#70DCC0"/>
+  <Setter Property="ToolTipService.ShowOnDisabled" Value="True"/>
+  <Setter Property="ContentTemplate" Value="{StaticResource FolderIcon}"/>
+ </Style>
+ <ControlTemplate x:Key="ModMenu" TargetType="ContextMenu">
+  <Border Background="#1B2532" BorderBrush="#405065" BorderThickness="1" CornerRadius="7" Padding="4">
+   <ItemsPresenter/>
+  </Border>
+ </ControlTemplate>
+ <ControlTemplate x:Key="OptionSwitch" TargetType="ToggleButton">
+  <Border Name="Rail" Background="#435269" CornerRadius="13" Padding="3" Width="46" Height="25">
+   <Ellipse Name="Knob" Fill="#E3ECF5" Height="19" Width="19" HorizontalAlignment="Left"/>
+  </Border>
+  <ControlTemplate.Triggers>
+   <Trigger Property="IsChecked" Value="True"><Setter TargetName="Rail" Property="Background" Value="#4DD5B0"/><Setter TargetName="Knob" Property="Fill" Value="#102F2C"/><Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/></Trigger>
+   <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Rail" Property="Opacity" Value="0.85"/></Trigger>
+  </ControlTemplate.Triggers>
+ </ControlTemplate>
+ <DataTemplate x:Key="ExportIcon">
+  <Path Width="18" Height="17" Stroke="#CFBBFF" StrokeThickness="1.45" StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+        Data="M2,9 V14 Q2,15 3,15 H15 Q16,15 16,14 V9 M9,11 V1 M5,5 L9,1 13,5"/>
+ </DataTemplate>
+ <ControlTemplate x:Key="ModMenuItem" TargetType="MenuItem">
+  <Border x:Name="Item" Background="Transparent" CornerRadius="4" Padding="10,8">
+   <StackPanel Orientation="Horizontal">
+    <ContentPresenter Content="{TemplateBinding Icon}" VerticalAlignment="Center" Margin="0,0,10,0"/>
+    <ContentPresenter ContentSource="Header" TextElement.Foreground="#E7EEF4" VerticalAlignment="Center"/>
+   </StackPanel>
+  </Border>
+  <ControlTemplate.Triggers>
+   <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="Item" Property="Background" Value="#2A4050"/></Trigger>
+   <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Item" Property="Opacity" Value=".5"/></Trigger>
+  </ControlTemplate.Triggers>
+ </ControlTemplate>
  <Style TargetType="TextBox">
   <Setter Property="Background" Value="#111823"/><Setter Property="Foreground" Value="#E7EEF4"/><Setter Property="CaretBrush" Value="White"/>
   <Setter Property="BorderBrush" Value="#354459"/><Setter Property="Padding" Value="9,6"/><Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -71,7 +112,17 @@
             Data="M3.75,6.5 V4.5 A3.25,3.25 0 0 1 10.25,4.5 V6.5 M3,6.5 H11 Q12.5,6.5 12.5,8 V13 Q12.5,14.5 11,14.5 H3 Q1.5,14.5 1.5,13 V8 Q1.5,6.5 3,6.5 Z M7,9.5 V11.5"/>
       <TextBlock Text="{Binding Name}" FontWeight="SemiBold" FontSize="14" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
      </DockPanel>
-     <TextBlock Text="{Binding Detail}" Height="19" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource Muted}"/>
+     <DockPanel>
+      <Button DockPanel.Dock="Right" Name="ModOptions" Visibility="{Binding OptionsVisible}" ToolTip="{Binding OptionsTip}"
+              AutomationProperties.Name="{Binding OptionsLabel}" Padding="6,2" Margin="5,1,0,1" Background="#1C3838" BorderBrush="#346259">
+       <StackPanel Orientation="Horizontal">
+        <Path Width="14" Height="13" Stroke="#78E1C5" StrokeThickness="1.2" StrokeLineJoin="Round" StrokeStartLineCap="Round"
+              Data="M1,3 H4 M8,3 H13 M4,1 H8 V5 H4 Z M1,10 H7 M11,10 H13 M7,8 H11 V12 H7 Z"/>
+        <TextBlock Text="{Binding OptionsLabel}" Margin="5,0,0,0" FontSize="11" Foreground="#78E1C5"/>
+       </StackPanel>
+      </Button>
+      <TextBlock Text="{Binding Detail}" Height="19" TextTrimming="CharacterEllipsis" FontSize="12" Foreground="{StaticResource Muted}"/>
+     </DockPanel>
      <DockPanel Height="19">
       <TextBlock DockPanel.Dock="Right" Text="{Binding DateLabel}" Margin="5,0,0,0" Foreground="{StaticResource Muted}" FontSize="11"/>
       <Grid>
@@ -98,6 +149,25 @@
  <SolidColorBrush x:Key="{x:Static SystemColors.HighlightBrushKey}" Color="#30546A"/>
  <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightBrushKey}" Color="#293C50"/>
  <SolidColorBrush x:Key="{x:Static SystemColors.InactiveSelectionHighlightTextBrushKey}" Color="#EAF3FF"/>
+ <DataTemplate x:Key="LogRow">
+  <Grid Margin="10,7" ToolTip="{Binding Summary}">
+   <Grid.ColumnDefinitions>
+    <ColumnDefinition Width="78"/><ColumnDefinition Width="78"/><ColumnDefinition Width="132"/><ColumnDefinition/>
+   </Grid.ColumnDefinitions>
+   <TextBlock Text="{Binding Time}" Foreground="{StaticResource Muted}" FontSize="12"/>
+   <TextBlock Grid.Column="1" Text="{Binding Label}" Foreground="{Binding Tone}" FontWeight="SemiBold"/>
+   <TextBlock Grid.Column="2" Text="{Binding Action}" Foreground="#C1D2E4" Margin="0,0,10,0"/>
+   <TextBlock Grid.Column="3" Text="{Binding Summary}" Foreground="#E7EEF4"/>
+  </Grid>
+ </DataTemplate>
+ <DataTemplate x:Key="FileChoice">
+  <Grid Height="34" Margin="10,0">
+   <Grid.ColumnDefinitions><ColumnDefinition Width="27"/><ColumnDefinition/><ColumnDefinition Width="110"/></Grid.ColumnDefinitions>
+   <Path Data="{Binding Icon}" Stroke="{Binding Ink}" StrokeThickness="1.4" StrokeLineJoin="Round" Width="18" Height="17" VerticalAlignment="Center"/>
+   <TextBlock Grid.Column="1" Text="{Binding Name}" Foreground="#E4EDF7" Margin="0,0,8,0" VerticalAlignment="Center"/>
+   <TextBlock Grid.Column="2" Text="{Binding Description}" HorizontalAlignment="Right" VerticalAlignment="Center" Foreground="{StaticResource Muted}" FontSize="12"/>
+  </Grid>
+ </DataTemplate>
  <DataTemplate x:Key="ScriptSource">
   <Grid ToolTip="{Binding Tip}" MaxWidth="720">
    <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
@@ -162,6 +232,32 @@
  <Style x:Key="Panel" TargetType="Border"><Setter Property="Background" Value="#181F29"/><Setter Property="BorderBrush" Value="#2D3848"/><Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="10"/><Setter Property="Padding" Value="13"/></Style>
  <Style x:Key="Head" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}"><Setter Property="FontSize" Value="16"/><Setter Property="FontWeight" Value="SemiBold"/></Style>
  <Style x:Key="Info" TargetType="TextBlock" BasedOn="{StaticResource {x:Type TextBlock}}"><Setter Property="FontSize" Value="12"/><Setter Property="Foreground" Value="{StaticResource Muted}"/></Style>
+ <ControlTemplate x:Key="DialogFrame" TargetType="Window">
+  <Border Background="{TemplateBinding Background}" BorderThickness="1" BorderBrush="#405065">
+   <Grid>
+    <Grid.RowDefinitions><RowDefinition Height="50"/><RowDefinition/></Grid.RowDefinitions>
+    <Border Background="#161D27" BorderBrush="#2C3644" BorderThickness="0,0,0,1" Padding="16,0,5,0">
+     <DockPanel>
+      <StackPanel x:Name="FrameActions" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
+       <Button x:Name="FrameMax" Style="{StaticResource SystemButton}">
+        <Path x:Name="FrameIcon" Stroke="#DEEBF5" Width="13" Height="13" Data="M1.5,1.5 H11.5 V11.5 H1.5 Z"/>
+       </Button>
+       <Button x:Name="FrameClose" Style="{StaticResource SystemButton}" Tag="close">
+        <Path Stroke="#F2F7FF" StrokeThickness="1.25" Data="M1,1 L12,12 M1,12 L12,1" Width="13" Height="13"/>
+       </Button>
+      </StackPanel>
+      <Image Source="{StaticResource Mark}" Width="23" Margin="0,0,11,0"/>
+      <TextBlock Text="{TemplateBinding Title}" FontSize="15" FontWeight="SemiBold" Margin="0,0,14,0"/>
+     </DockPanel>
+    </Border>
+    <ContentPresenter Grid.Row="1" Content="{TemplateBinding Content}" ContentTemplate="{TemplateBinding ContentTemplate}" />
+   </Grid>
+  </Border>
+  <ControlTemplate.Triggers>
+   <Trigger Property="ResizeMode" Value="NoResize"><Setter TargetName="FrameMax" Property="Visibility" Value="Collapsed"/></Trigger>
+   <Trigger Property="WindowState" Value="Maximized"><Setter TargetName="FrameIcon" Property="Data" Value="M3.5,3.5 V1.5 H11.5 V9.5 H9.5 M1.5,3.5 H9.5 V11.5 H1.5 Z"/></Trigger>
+  </ControlTemplate.Triggers>
+ </ControlTemplate>
 </Window.Resources>
 <Grid Name="Root" Background="#10151C">
  <Grid.RowDefinitions><RowDefinition Height="62"/><RowDefinition/><RowDefinition Height="70"/></Grid.RowDefinitions>
@@ -174,10 +270,11 @@
    </StackPanel>
    <Border DockPanel.Dock="Right" Background="#344152" Width="1" Height="22" Margin="11,0,6,0"/>
    <StackPanel Name="Toolbar" DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Visibility="Hidden">
-    <Button Name="Load"/><Button Name="Save"/><Button Name="Reload"/><Button Name="Lang"/><Button Name="Settings"/>
+    <Button Name="Load"/><Button Name="Save"/><Button Name="Reload"/><ComboBox Name="Lang" Width="118" MinWidth="102" Margin="4,0"/><Button Name="Settings"/>
    </StackPanel>
    <Image Source="{StaticResource Mark}" Width="31" Margin="0,0,11,0"/>
    <TextBlock Text="GEM Manager" FontSize="18" FontWeight="SemiBold"/>
+   <TextBlock Name="ManagerVersion" Foreground="#A4B6C9" FontSize="12" Margin="7,3,0,0"/>
    <Border Name="VersionBadge" Background="#203938" Padding="9,4" VerticalAlignment="Center" CornerRadius="5" Margin="13,0,0,0" Visibility="Collapsed">
     <TextBlock Name="GameVersion" FontSize="12" FontWeight="SemiBold" Foreground="{StaticResource Accent}"/>
    </Border>
@@ -199,7 +296,6 @@
      <TextBox Name="Find"/>
      <TextBlock Name="FindHint" Style="{StaticResource Info}" Margin="10,0" IsHitTestVisible="False"/>
     </Grid>
-    <Button Name="LibExport" DockPanel.Dock="Bottom" Margin="0,7,0,0" Foreground="#D5C4FF" BorderBrush="#504467" Background="#292539"/>
     <UniformGrid Columns="2" DockPanel.Dock="Bottom" Margin="-4,11,-4,0"><Button Name="LibInspect"/><Button Name="Toggle"/></UniformGrid>
     <TextBlock Name="LibraryHint" DockPanel.Dock="Bottom" Style="{StaticResource Info}" Margin="0,8,0,0"/>
     <Grid><ListBox Name="Library"/>
@@ -213,7 +309,6 @@
     <DockPanel DockPanel.Dock="Top" Margin="0,0,-4,0"><Button Name="Clear" DockPanel.Dock="Right"/><Button Name="Inspect" DockPanel.Dock="Right"/><TextBlock Name="OrderTitle" Style="{StaticResource Head}"/></DockPanel>
     <TextBlock Name="Priority" Style="{StaticResource Info}" DockPanel.Dock="Top" Margin="0,13,0,10"/>
     <Button Name="FixOrder" DockPanel.Dock="Top" Margin="0,0,0,8" Visibility="Collapsed" Foreground="#FFC277"/>
-    <Button Name="OrderExport" DockPanel.Dock="Bottom" Margin="0,7,0,0" Foreground="#D5C4FF" BorderBrush="#504467" Background="#292539"/>
     <Border Background="#222C3A" DockPanel.Dock="Bottom" CornerRadius="7" Padding="11" Margin="0,12,0,0">
      <StackPanel><TextBlock Name="ModName" FontWeight="SemiBold"/><TextBlock Name="Counts" Style="{StaticResource Info}" Margin="0,6,0,4"/>
      <TextBlock Name="Relations" Style="{StaticResource Info}" TextWrapping="Wrap" MaxHeight="54"/></StackPanel>
@@ -236,7 +331,9 @@
      <Button Name="BackToFiles" DockPanel.Dock="Right" Visibility="Collapsed"/><CheckBox Name="Linked"/>
     </DockPanel>
     <Border Background="#222C3A" DockPanel.Dock="Bottom" Padding="11" CornerRadius="7">
-     <StackPanel><TextBlock Name="FileName" FontWeight="SemiBold"/><TextBlock Name="Providers" TextWrapping="Wrap" MaxHeight="50" Margin="0,5,0,9" Style="{StaticResource Info}"/><Button Name="Details" Margin="0"/></StackPanel>
+     <StackPanel><TextBlock Name="FileName" FontWeight="SemiBold"/><TextBlock Name="Providers" TextWrapping="Wrap" MaxHeight="50" Margin="0,5,0,9" Style="{StaticResource Info}"/>
+      <DockPanel><Button Name="FileRule" DockPanel.Dock="Right" Visibility="Collapsed" Margin="6,0,0,0"/><Button Name="Details" Margin="0"/></DockPanel>
+     </StackPanel>
     </Border>
     <Button Name="Checks" DockPanel.Dock="Bottom" Margin="0,0,0,9" HorizontalContentAlignment="Left" Padding="9,6"/>
     <TextBlock Name="Summary" DockPanel.Dock="Bottom" Style="{StaticResource Info}" Margin="0,7" TextWrapping="Wrap" MaxHeight="39"/>
@@ -257,6 +354,7 @@
   </Border>
  </Grid>
  <DockPanel Name="Footer" Grid.Row="2" Margin="17,0,10,0" Visibility="Hidden">
+  <Button Name="Log" DockPanel.Dock="Left" Margin="0,0,14,0" VerticalAlignment="Center" Padding="11,7"/>
   <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center">
    <CheckBox Name="Merge" Margin="0,0,14,0" IsChecked="True"/><Button Name="Apply" Foreground="#70DCC0" BorderBrush="#387760" Background="#182F30" Padding="17,10"/>
    <Button Name="Play" Background="{StaticResource Accent}" Foreground="#132B28" Padding="20,10" FontWeight="Bold"/>

@@ -1,0 +1,12 @@
+; The filename selects /set/stuff/rifle/.presets. No manifest is needed.
+{patch
+    {when {equals "define:bolt_action/range" 120 120}
+        {modify "define:bolt_action/range" {value $config.range $config.range}}
+    }
+}
+; Check the whole enabled list so either order avoids a double bonus.
+{when {not {mod "local/gem_small_arms"}}
+    {patch
+        {modify "define:bolt_action/human health" {arg "damage" {add 3}}}
+    }
+}

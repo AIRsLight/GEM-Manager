@@ -47,12 +47,15 @@ GEM_API int gem_decision(const GemView* view, const char* path);
 // Bounded UTF-8 list of conflicting macro sites, borrowed for this view's lifetime.
 GEM_API int gem_macro_notes(const GemView* view, const char* path, GemBytes* out);
 GEM_API int gem_extension_sources(const GemView* view, const char* path, uint32_t* ids, uint32_t capacity);
-// The desktop host expands mission patterns against its own installed map index.
+// The host matches normalized paths/globs or verbatim "regex:..." selectors
+// only against its own installed mission index (also for native fallbacks).
 typedef int (*GemMissionRule)(void*, uint32_t, const char*, const char*);
 GEM_API int gem_mission_rules(const GemView* view, GemMissionRule visit, void* context);
 GEM_API int gem_error_text(GemStore* store, char* out, uint32_t capacity);
 // Emit one validated {patch ...} declaration. PASS = equivalent; UNSUPPORTED = keep native.
 GEM_API int gem_export_patch(const char* key, GemBytes original, GemBytes mod, char* out, uint32_t capacity);
+// Same validation, but the filename supplies the target in extensions/<key>.gem.
+GEM_API int gem_export_rule(const char* key, GemBytes original, GemBytes mod, char* out, uint32_t capacity);
 GEM_API int gem_compare_script(GemBytes a, GemBytes b);
 
 // Runtime Apply: one immutable raw VFS listing per enabled mod, low to high.
@@ -67,12 +70,26 @@ enum GemMode { GEM_NATIVE_ONLY = 0, GEM_OFFLINE_SHARED_VIEW = 1 };
 GEM_API int gem_reapply(GemStore* store, uint64_t revision, uint32_t mode,
                         const GemLayer* layers, uint32_t count, GemReadLayer read,
                         void* context, GemReport* report);
-// Optional declarative conditions. Probe the enabled catalog / raw resources only.
+// Declarative conditions: catalog, raw resources, or the owning layer's options.
+// "config" uses id + LF + operator + LF + expected value (UTF-8).
 // query returns 1 for present, 0 for absent, negative on failure. UTF-8 argument.
 typedef int (*GemQuery)(void*, uint32_t layer, const char* kind, GemBytes argument);
 GEM_API int gem_reapply_with_query(GemStore* store, uint64_t revision, uint32_t mode,
                         const GemLayer* layers, uint32_t count, GemReadLayer read,
                         void* context, GemReport* report, GemQuery query);
+// Exact resource paths reserved for native priority. Keep the originals mounted
+// for include resolution, but never write generated replacements for these paths.
+GEM_API int gem_reapply_with_policy(GemStore* store, uint64_t revision, uint32_t mode,
+                        const GemLayer* layers, uint32_t count, GemReadLayer read,
+                        void* context, GemReport* report, GemQuery query, GemLayer overrides);
+// Expand a manifest selector against stock and raw files through layer, plus
+// earlier create declarations. For copiesOnly, match just this layer's raw files.
+// Return resource-relative keys valid until the next expansion callback.
+typedef int (*GemExpand)(void*,uint32_t layer,const char* selector,int copiesOnly,
+                         GemLayer created,GemLayer* result);
+GEM_API int gem_reapply_with_patterns(GemStore* store, uint64_t revision, uint32_t mode,
+                        const GemLayer* layers, uint32_t count, GemReadLayer read,
+                        void* context, GemReport* report, GemQuery query, GemLayer overrides, GemExpand expand);
 GEM_API int gem_when_counts(const GemView* view, uint32_t layer, uint32_t* matched, uint32_t* skipped);
 // Exact ignored local copies and mission patterns, in resource-relative form.
 typedef int (*GemFallbackFile)(void*,uint32_t,const char*);

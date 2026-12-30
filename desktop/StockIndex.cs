@@ -16,15 +16,39 @@ sealed class StockIndex {
     readonly HashSet<string> ambiguous=new HashSet<string>(StringComparer.Ordinal);
     public int PackagesIndexed {get;private set;}
     public int Count=>sources.Count;
+    string[] scripts;
+    public string[] ScriptNames(CancellationToken token){
+        var cachedNames=Volatile.Read(ref scripts);
+        if(cachedNames!=null)return cachedNames;
+        var names=new List<string>();
+        foreach(var item in Resources()){
+            token.ThrowIfCancellationRequested();
+            if(Files.Script(item.Key))names.Add(item.Key);
+        }
+        var built=names.ToArray();
+        return Interlocked.CompareExchange(ref scripts,built,null)??built;
+    }
     public IEnumerable<string> Names=>sources.Keys;
     public bool Ambiguous(string key)=>ambiguous.Contains("resource/"+key);
     public bool Contains(string key)=>sources.ContainsKey("resource/"+key);
+    public bool AddedByMod(string virtualPath){
+        if(string.IsNullOrEmpty(virtualPath)||Count==0)return false;
+        string path=virtualPath.Replace('\\','/').ToLowerInvariant();
+        return (path.StartsWith("resource/",StringComparison.Ordinal)||path.StartsWith("localizations/",StringComparison.Ordinal))
+            &&!sources.ContainsKey(path);
+    }
+    // Missing metadata must not block native-only review or inspection.
+    public static StockIndex ForMarkers(string game,CancellationToken cancel=default){
+        if(string.IsNullOrEmpty(game))return null;
+        try{return Get(game,cancel);}
+        catch(Exception ex) when(ex is IOException||ex is InvalidDataException||ex is UnauthorizedAccessException||ex is NotSupportedException){return null;}
+    }
     public bool Find(string key,out Resource source){
         source=null;
         return !Ambiguous(key)&&sources.TryGetValue("resource/"+key,out source);
     }
     void Record(string name,Resource source){
-        if(sources.Count>=2000000)throw new InvalidDataException(T("原版索引超过限制","Stock index limit exceeded"));
+        if(sources.Count>=2000000)throw Failure(msg=>new InvalidDataException(msg),"原版索引超过限制","Stock index limit exceeded");
         if(sources.TryGetValue(name,out var prev)){
             if(prev.Member==null&&source.Member!=null)return;
             if(prev.Member!=null&&source.Member==null)ambiguous.Remove(name);
@@ -69,7 +93,7 @@ sealed class StockIndex {
             PackagesIndexed++;
         }
         foreach(var file in files)file.Refresh();
-        if(root+"\n"+Fingerprint(files)!=stamp)throw new IOException(T("原版资源已变化，请重新扫描。","Game resources changed. Rescan."));
+        if(root+"\n"+Fingerprint(files)!=stamp)throw Failure(msg=>new IOException(msg),"原版资源已变化，请重新扫描。","Game resources changed. Rescan.");
     }
     public IEnumerable<KeyValuePair<string,Resource>> Resources(){
         foreach(var p in sources)

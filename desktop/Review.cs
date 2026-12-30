@@ -13,19 +13,30 @@ class Entry {
     public readonly HashSet<int> NativeCopies=new HashSet<int>();
     public IEnumerable<int> ActiveProviders=>Providers.Where(i=>!NativeCopies.Contains(i));
     public int[] Extensions=Array.Empty<int>();
-    public IEnumerable<int> AllSources=>Providers.Union(Extensions).OrderBy(i=>i);
+    public IEnumerable<int> AllSources=>ActiveProviders.Union(Extensions).OrderBy(i=>i);
+    // Count an extension once, never the copy it masks (even if its condition was false).
+    public int SourceCount=>Extensions.Length==0?Providers.Count-NativeCopies.Count:AllSources.Count();
+    public bool Conflict=>SourceCount>1;
+    public bool Identical=>Providers.Count>1&&NativeCopies.Count==0&&!Different;
+    public bool Keep=>!Merged&&(Identical||!Conflict&&!Forced);
+    public static string FailedLabel=>T("合并失败","Merge failed");
+    public static string FailedTip=>T("无法合并冲突文件，保留优先级最高版本","Unable to merge conflicting files. The highest-priority version is kept.");
+    public bool MergeFailed;
+    public string Resolution=>Keep?T("保留","Keep"):Forced?T("强制覆盖","Forced override"):MergeFailed?FailedLabel:
+        Merged?(Partial?T("部分合并","Partial merge"):T("合并","Merge")):T("覆盖","Override");
     public HashSet<int> Lost=new HashSet<int>();
     public int Last=>Providers.Last();
-    public bool Merged,Partial,Fallback,Compared,NewInPatch;
+    public bool Merged,Partial,Fallback,Compared,NewInPatch,Forced;
     public string PatchStatus=>NewInPatch?T("新增文件","New file"):T("直接覆盖","Direct override");
     public string PatchExplanation=>NewInPatch
         ?T("新增文件：原版和前面的模组都没有这个路径。","New file: neither the base game nor an earlier mod supplies this path.")
         :T("直接覆盖：游戏最后加载补丁，使用这份完整文件替代同路径的原版或模组文件。","Direct override: the game loads this patch last, replacing the entire file at this path.");
     public bool Different=>Lost.Count!=0;
-    public string Decision=>Merged?(Partial?T("部分合并","Partial merge"):T("生成合并","Merged")):Partial?T("冲突覆盖","Conflict override"):Providers.Count==1?T("原文件","Original"):Different?T("原生优先","Native priority"):T("相同副本","Identical");
-    public string Status(int i)=>NativeCopies.Contains(i)?T("原生兼容副本","Native fallback"):Lost.Contains(i)?T("被覆盖","Overridden"):i==Last&&Different?T("覆盖其他","Overrides"):Providers.Count-NativeCopies.Count>1?T("相同副本","Identical"):T("单一来源","One source");
+    public string Decision=>Forced?T("强制覆盖","Forced override"):Merged?(Partial?T("部分合并","Partial merge"):T("生成合并","Merged")):MergeFailed?FailedLabel:Partial?T("冲突覆盖","Conflict override"):Providers.Count==1?T("原文件","Original"):Different?T("覆盖","Override"):T("相同副本","Identical");
 }
-class Review {
+partial class Review {
+    public StockIndex Stock;
+    public readonly HashSet<string> Forced=new HashSet<string>();
     public Mod[] Mods;
     public Dictionary<string,Entry> Paths=new Dictionary<string,Entry>();
     public Dictionary<string,byte[]> Patch=new Dictionary<string,byte[]>();
@@ -35,27 +46,41 @@ class Review {
     public readonly List<(int layer,string pattern)> MissionFallbacks=new List<(int,string)>();
     public readonly HashSet<int> Unchecked=new HashSet<int>();
     public readonly List<Finding> MissionFindings=new List<Finding>();
-    public int[] Lost,Won,Total,Combined,FinalLost,FinalWon;
+    public int[] Lost,Won,Total,Combined,FinalLost,FinalWon,Conflicts;
     public bool Native;
     public int Fallback;
     public string[] Warnings;
     string branch;
-    public string Chain(Entry e)=>string.Join("  →  ",e.AllSources.Select(i=>Mods[i].Name+
-        (e.NativeCopies.Contains(i)?T(" [拓展优先]"," [EXT first]"):e.Extensions.Contains(i)?T(" [拓展]"," [EXT]"):"")))+(e.Merged?"  →  "+T("合并补丁","Merge patch"):"");
+    public string Chain(Entry e){
+        var sources=e.AllSources.Select(i=>Mods[i].Name+(e.Extensions.Contains(i)?T(" [扩展]"," [EXT]"):""));
+        return string.Join("  →  ",sources.DefaultIfEmpty(T("游戏原版","Base game")))+(e.Merged?"  →  "+T("合并补丁","Merge patch"):"");
+    }
     public byte[] Source(Entry e,int i)=>Layers[i][e.Key].Read();
+    public string ExtensionSource(int layer,string target){
+        if(MissionMerge.IsMi(target)&&Layers[layer].ContainsKey("extensions/"+target))return "extensions/"+target;
+        string linked=Packages.RuleFile(target);
+        return Layers[layer].ContainsKey(linked)?linked:Packages.Manifest;
+    }
     public byte[] Final(Entry e)=>e.Merged?Patch[e.Key]:Source(e,e.Last);
     public string Explain(Entry e){
-        string prefix=e.NativeCopies.Count==0?"":T("拓展优先：以下模组提供的同路径原生兼容副本不参与合并：","Extension priority: ignored native compatibility copies from ")+
-            string.Join(", ",e.NativeCopies.OrderBy(i=>i).Select(i=>Mods[i].Name))+" · ";
-        return prefix+ExplainResult(e);
+        if(e.Identical&&!e.Merged)return T("同路径文件内容一致，全部保留，无需合并。","All copies have identical contents. Keep them all; no merge is needed.")+
+            (e.Forced?T(" 此路径已设置强制覆盖。"," Forced override is set for this path."):"");
+        if(e.Keep)return T("只有一个来源，保留原文件。","Only one source. Keep the original file.");
+        if(e.Forced)return T("强制覆盖：跳过此路径的合并和扩展，直接使用最高优先级的完整文件。来源：","Forced override: skip merging and extensions for this path. Use the highest-priority file from ")+Mods[e.Last].Name;
+        string Names(IEnumerable<int> ids)=>string.Join(T("、",", "),ids.Distinct().OrderBy(i=>i).Select(i=>Mods[i].Name));
+        if(e.Merged&&e.Extensions.Length>0){
+            string names=Names(e.Extensions);
+            return T($"已使用来自 {names} 的扩展脚本进行合并",$"Merged using extension scripts from {names}.");
+        }
+        if(e.MergeFailed)return Entry.FailedTip;
+        if(e.NativeCopies.Count!=0&&!e.Conflict)return "";
+        return ExplainResult(e);
     }
     string ExplainResult(Entry e){
         if(e.MissionNote!=null)return e.MissionNote;
         if(e.Merged){
             string rule="";
-            if(e.Extensions.Length>0)
-                rule=T("按当前排序编译拓展清单。拓展指令不会写入游戏脚本。","Compiled extension declarations in load order. No manager directives are emitted.");
-            else if(e.Key=="set/registry/unit.reg")
+            if(e.Key=="set/registry/unit.reg")
                 rule=T("按单位名合并。混合表保留外部引用和成组的重名行。","Merged by unit ID. Mixed tables retain includes and repeated row groups.");
             else if(e.Key=="set/breed/presets/perks/specialties.inc"||e.Key=="set/breed/presets/perks/skills.inc")
                 rule=T("按宏名和字段合并，缺失的原版字段视为删除。","Merged by definition and field. Missing stock fields count as deletions.");
@@ -68,8 +93,7 @@ class Review {
         if(!e.Different)return View.Tip(e.Decision);
         if(e.Partial)return T("存在竞争修改，按优先级取舍后结果与末位文件一致。最终来源：","Conflicting edits resolve to the last file. Final provider: ")+Mods[e.Last].Name+e.ConflictSite;
         string reason=Native?T("本轮按原生规则处理。","Native mode is active."):e.Explanation??
-            (e.Fallback?T("无法可靠对齐结构或校验引用，整份文件按原生优先级处理。","Structure or references could not be verified. Using native priority."):
-            T("比较后结果与末位文件相同，不需要额外补丁。","The result matches the last file. No extra patch is required."));
+            T("比较后结果与末位文件相同，不需要额外补丁。","The result matches the last file. No extra patch is required.");
         return reason+"  "+T("最终来源：","Final provider: ")+Mods[e.Last].Name;
     }
     public string Reason(Mod m){
@@ -80,12 +104,13 @@ class Review {
             default:return "";
         }
     }
-    public static Review Run(string game,Mod[] mods,bool merge,Dependencies requirements=null,System.Threading.CancellationToken token=default){
+    public static Review Run(string game,Mod[] mods,bool merge,Dependencies requirements=null,System.Threading.CancellationToken token=default,IEnumerable<string> overrides=null){
         using var packages=new PackageSession();
         int n=mods.Length;
         var r=new Review{Mods=mods,Lost=new int[n],Won=new int[n],Total=new int[n],Combined=new int[n],Native=!merge||mods.Any(m=>m.Issue!="")};
         r.branch=mods.Select(m=>m.Compatibility?.Game.Branch).FirstOrDefault(b=>b!=null)??GameBuild.Read(game).Branch;
         r.FinalLost=new int[n];r.FinalWon=new int[n];
+        r.Conflicts=new int[n];
         r.Inventories=new ModInventory[n];
         var alerts=new List<string>();
         if(requirements==null)requirements=Dependencies.Check(mods,mods);
@@ -105,19 +130,24 @@ class Review {
                 }
             }
             r.Layers.Add(layer);
-            foreach(string key in layer.Keys.Where(k=>Files.Script(k)||MissionMerge.IsMi(k))){
+            foreach(string key in layer.Keys.Where(k=>Files.Script(k)||MissionMerge.IsMi(k)&&!k.StartsWith("extensions/",StringComparison.Ordinal))){
                 if(!r.Paths.TryGetValue(key,out var e))r.Paths[key]=e=new Entry{Key=key};
                 e.Providers.Add(i);
                 r.Total[i]++;
             }
         }
-        if(r.Native&&mods.Any(m=>m.HasManifest))alerts.Add(T("原生模式：拓展清单不生效。","Native mode: extension manifests are inactive."));
+        if(r.Native&&mods.Any(m=>m.HasManifest))alerts.Add(T("原生模式：扩展脚本不生效。","Native mode: extension scripts are inactive."));
+        // A dormant rule must never suppress an extension-only target with no native provider.
+        if(!r.Native&&overrides!=null)foreach(var key in overrides)
+            if(r.Paths.TryGetValue(key,out var entry)){entry.Forced=true;r.Forced.Add(key);}
         r.Warnings=alerts.ToArray();
         using var engine=new Core();
         token.ThrowIfCancellationRequested();
         if(!r.Native&&n>0)r.Patch=engine.Merge(game,r,packages,out r.Fallback,token);
-        MissionMerge.Run(game,r,packages,engine.Missions,token);
+        if(r.Native&&r.Paths.Count>0)r.Stock=StockIndex.ForMarkers(game,token);
+        MissionMerge.Run(game,r,packages,engine,token);
         foreach(var key in r.Patch.Keys){
+            if(r.Forced.Contains(key))throw new InvalidDataException("Unexpected output for forced override: "+key);
             if(!r.Paths.TryGetValue(key,out var e))r.Paths[key]=e=new Entry{Key=key};
             e.Merged=true;
             e.NewInPatch=e.Providers.Count==0&&!engine.HasStockFile(key);
@@ -128,7 +158,8 @@ class Review {
             }
             foreach(int i in e.ActiveProviders.Union(e.Extensions))r.Combined[i]++;
         }
-        foreach(var e in r.Paths.Values.Where(x=>x.Providers.Count>1)){
+        foreach(var e in r.Paths.Values.Where(x=>x.Conflict)){
+            if(e.Providers.Count<2)continue;
             token.ThrowIfCancellationRequested();
             byte[] winner=null;
             if(!e.Compared&&e.Providers.Count-e.NativeCopies.Count>1){
@@ -137,9 +168,10 @@ class Review {
                 foreach(int i in e.ActiveProviders.Where(i=>i!=last))
                     if(!winner.SequenceEqual(packages.Read(r.Layers[i][e.Key])))e.Lost.Add(i);
             }
+            if(e.Identical&&!e.Merged)foreach(int i in e.Providers)r.Conflicts[i]++;
             foreach(int i in e.Lost)r.Lost[i]++;
             if(e.Different)r.Won[e.ActiveProviders.Last()]++;
-            if(e.Different&&!r.Native&&!MissionMerge.IsMi(e.Key)){
+            if(e.Different&&!r.Native&&!e.Forced&&!MissionMerge.IsMi(e.Key)){
                 var rule=engine.Rule(e.Key);
                 e.Partial=rule==1;e.Fallback=rule==2;
                 if(e.Partial)e.MacroNotes=engine.MacroNotes(e.Key);
@@ -147,18 +179,29 @@ class Review {
             if(e.Different&&!e.Merged){
                 r.FinalWon[e.Last]++;
                 foreach(int i in e.Lost)r.FinalLost[i]++;
-                if(!r.Native&&!MissionMerge.IsMi(e.Key))e.Explanation=engine.Explain(e,mods,winner);
-                else if(!r.Native&&e.Explanation==null&&MissionMerge.IsMi(e.Key))
-                    e.Explanation=MissionMerge.Target(e.Key)?T("结果与末位任务一致，不另写补丁。","The result matches the last mission."):
-                        T("任务片段不是任务入口，同路径按原生优先级整份覆盖。","Mission fragments retain native whole-file priority.");
+                if(e.Forced||r.Native)continue;
+                // No output is also the normal result when the merge already
+                // matches the last input. Only mark paths we couldn't merge.
+                e.MergeFailed=e.Fallback||!engine.HasStockFile(e.Key)||
+                    (MissionMerge.IsMi(e.Key)&&!MissionMerge.Target(e.Key));
+                if(!e.MergeFailed&&!MissionMerge.IsMi(e.Key))e.Explanation=engine.Explain(e,mods,winner);
             }
         }
         return r;
     }
-    public string Marker=>"{\n"+string.Join(",\n",Patch.OrderBy(p=>p.Key,StringComparer.Ordinal).Select(p=>"  \""+p.Key+"\": \""+Files.Hash(p.Value)+"\""))+"\n}";
+    static string Manifest(IEnumerable<KeyValuePair<string,string>> hashes)=>"{\n"+string.Join(",\n",hashes.OrderBy(p=>p.Key,StringComparer.Ordinal).Select(p=>"  \""+p.Key+"\": \""+p.Value+"\""))+"\n}";
+    public string Marker=>Manifest(Patch.Select(p=>new KeyValuePair<string,string>(p.Key,Files.Hash(p.Value))));
     // Retain the original 1.069 patch IDs; never reuse those files for another release.
-    string PatchKey=>branch=="1.069"?Marker:branch+"\n"+Marker;
-    public string PatchName=>"gem_patch_"+new string(Files.Hash(Files.Bytes(PatchKey)).Substring(0,12).Select(c=>c<='9'?(char)('g'+c-'0'):c).ToArray());
+    static string NameFor(string branch,string marker){
+        string key=branch=="1.069"?marker:branch+"\n"+marker;
+        return "gem_patch_"+new string(Files.Hash(Files.Bytes(key)).Substring(0,12).Select(c=>c<='9'?(char)('g'+c-'0'):c).ToArray());
+    }
+    public string PatchName=>NameFor(branch,Marker);
+    static byte[] PatchInfo(string name,string release,bool english){
+        const string zh="由 GEM Manager 自动生成的脚本合并补丁。请将本补丁放在模组加载顺序的最后。";
+        const string en="GEM Manager - generated script patch. Load last.";
+        return Files.Bytes("{mod\n\t{name \""+name+"\"}\n\t{desc \""+(english?en:zh)+"\"}\n\t{minGameVersion \""+release+"\"}\n\t{maxGameVersion \""+release+"\"}\n}\n");
+    }
     public string Install(string game){
         if(Native||Patch.Count==0)throw new InvalidOperationException();
         string mods=Path.Combine(game,"mods"),name=PatchName,dir=Path.Combine(mods,name);
@@ -166,21 +209,18 @@ class Review {
         var data=Patch.ToDictionary(k=>"resource/"+k.Key,k=>k.Value);
         data["gem-patch.json"]=Files.Bytes(Marker);
         var release=branch??"any";
-        const string zh="由 GEM Manager 自动生成的脚本合并补丁。请将本补丁放在模组加载顺序的最后。";
-        const string en="GEM Manager - generated script patch. Load last.";
-        byte[] Info(string description)=>Files.Bytes("{mod\n\t{name \""+name+"\"}\n\t{desc \""+description+"\"}\n\t{minGameVersion \""+release+"\"}\n\t{maxGameVersion \""+release+"\"}\n}\n");
-        data["mod.info"]=Info(T(zh,en));
+        data["mod.info"]=PatchInfo(name,release,English);
         if(Directory.Exists(dir)){
             Files.Check(dir);
             var current=Files.Walk(dir).ToDictionary(f=>Files.Relative(dir,f));
             if(current.Count!=data.Count||!current.TryGetValue("mod.info",out var infoPath)||
                data.Any(p=>p.Key!="mod.info"&&(!current.TryGetValue(p.Key,out var f)||!Files.Read(f).SequenceEqual(p.Value))))
-                throw new IOException(T("现有补丁已被修改，未覆盖：","Existing patch modified: ")+dir);
+                throw Failure(msg=>new IOException(msg),"现有补丁已被修改，未覆盖：","Existing patch modified: ",dir);
             // Only migrate an exact manager-generated descriptor, including the legacy English one.
             var previous=Files.Read(infoPath);
             if(!previous.SequenceEqual(data["mod.info"])){
-                if(!previous.SequenceEqual(Info(T(en,zh))))
-                    throw new IOException(T("现有补丁已被修改，未覆盖：","Existing patch modified: ")+infoPath);
+                if(!previous.SequenceEqual(PatchInfo(name,release,!English)))
+                    throw Failure(msg=>new IOException(msg),"现有补丁已被修改，未覆盖：","Existing patch modified: ",infoPath);
                 Files.Replace(infoPath,data["mod.info"],null,previous);
             }
         }else{
@@ -197,13 +237,13 @@ class Review {
     }
     public Profile Apply(string game,Profile before){
         Profile.EnsureClosed();
-        if(!before.Raw.SequenceEqual(Files.Read(before.PathName)))throw new IOException(T("配置已改变，请重读。","Reload the changed profile."));
+        if(!before.Raw.SequenceEqual(Files.Read(before.PathName)))throw Failure(msg=>new IOException(msg),"配置已改变，请重读。","Reload the changed profile.");
         var fresh=Files.Catalog(game);
-        if(fresh.Build.Branch!=branch)throw new IOException(T("游戏版本已变化，请重新审查。","Game version changed. Rescan first."));
+        if(fresh.Build.Branch!=branch)throw Failure(msg=>new IOException(msg),"游戏版本已变化，请重新审查。","Game version changed. Rescan first.");
         var ids=Mods.Select(m=>m.Id).ToList();
         var selected=ids.Select(id=>fresh[id]).ToArray();
-        var now=Run(game,selected,!Native,Dependencies.Check(selected,fresh.Values.ToArray()));
-        if(now.Marker!=Marker||now.Native!=Native||now.Fallback!=Fallback||!now.Warnings.SequenceEqual(Warnings))throw new IOException(T("来源已变化，请重新审查。","Sources changed. Rescan."));
+        var now=Run(game,selected,!Native,Dependencies.Check(selected,fresh.Values.ToArray()),overrides:Forced);
+        if(now.Marker!=Marker||now.Native!=Native||now.Fallback!=Fallback||!now.Warnings.SequenceEqual(Warnings))throw Failure(msg=>new IOException(msg),"来源已变化，请重新审查。","Sources changed. Rescan.");
         if(Patch.Count>0)ids.Add(Install(game));
         return before.Save(ids);
     }

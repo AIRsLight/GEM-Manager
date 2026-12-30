@@ -13,7 +13,34 @@ using static GEM.Texts;
 namespace GEM {
 static class Texts {
     internal static bool English;
+    internal static bool UseEnglish(string preference,System.Globalization.CultureInfo environment){
+        if(preference=="zh")return false;
+        if(preference=="en")return true;
+        // Only Simplified Chinese is translated. Do not infer language from the number/date format.
+        for(var culture=environment;culture!=null&&culture.Name!="";culture=culture.Parent){
+            switch(culture.Name.ToLowerInvariant()){
+                case "zh-hant":case "zh-cht":case "zh-hk":case "zh-tw":case "zh-mo":return true;
+                case "zh":case "zh-chs":case "zh-hans":case "zh-cn":case "zh-sg":return false;
+            }
+        }
+        return true;
+    }
     internal static string T(string zh, string en) => English ? en : zh;
+    // Keep the diagnostic paired with its UI message across background tasks and locale changes.
+    internal static Exception Failure(Func<string,Exception> create,string zh,string en,string suffix="",string prefix=""){
+        var ex=create(prefix+T(zh,en)+suffix);
+        ex.Data["GEM.Diagnostic"]=prefix+en+suffix;
+        return ex;
+    }
+    internal static string DiagnosticMessage(Exception ex){
+        if(ex.Data["GEM.Diagnostic"] is string message)return message;
+        if(ex.InnerException!=null&&ex.Message.EndsWith(ex.InnerException.Message,StringComparison.Ordinal))
+            return ex.Message.Substring(0,ex.Message.Length-ex.InnerException.Message.Length)+DiagnosticMessage(ex.InnerException);
+        if(ex is System.ComponentModel.Win32Exception native)return $"Windows error {native.NativeErrorCode} (0x{native.HResult:X8})";
+        if(ex.TargetSite?.Module.Assembly!=typeof(Texts).Assembly&&ex.Message.Any(c=>c>127))
+            return $"System error 0x{ex.HResult:X8}"+(ex is FileNotFoundException file?" "+file.FileName:"");
+        return ex.Message;
+    }
 }
 class Mod {
     public string Id,Name,Root,Issue="";
@@ -21,7 +48,7 @@ class Mod {
     internal ModInventory Inventory;
     public System.Windows.Media.Imaging.BitmapSource Cover;
     public DateTime? Updated;
-    public bool Packed,HasManifest;
+    public bool Packed,HasManifest,HasOptions;
     public string[] Requires=Array.Empty<string>();
     public bool Patch => Id.StartsWith("local/",StringComparison.Ordinal) && Files.PatchId.IsMatch(Id) && Root!=null && File.Exists(Path.Combine(Root,"gem-patch.json"));
 }
@@ -44,17 +71,17 @@ static class Files {
     public static readonly UTF8Encoding Utf=new UTF8Encoding(false,true);
     public static byte[] Bytes(string s)=>Utf.GetBytes(s);
     public static void Check(string path) {
-        if ((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0) throw new IOException(T("不支持文件链接：","Links are not supported: ")+path);
+        if ((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0) throw Failure(msg=>new IOException(msg),"不支持文件链接：","Links are not supported: ",path);
     }
     public static byte[] Read(string path) {
         Check(path);
-        if(new FileInfo(path).Length>8388608) throw new IOException(T("文件过大：","File too large: ")+path);
+        if(new FileInfo(path).Length>8388608) throw Failure(msg=>new IOException(msg),"文件过大：","File too large: ",path);
         return File.ReadAllBytes(path);
     }
     public static IEnumerable<string> Walk(string root)=>WalkInfo(new DirectoryInfo(root)).Select(f=>f.FullName);
     // Windows directory enumeration already returns attributes, size and timestamps.
     public static IEnumerable<FileInfo> WalkInfo(DirectoryInfo root) {
-        if((root.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException(T("不支持文件链接：","Links are not supported: ")+root.FullName);
+        if((root.Attributes&FileAttributes.ReparsePoint)!=0)throw Failure(msg=>new IOException(msg),"不支持文件链接：","Links are not supported: ",root.FullName);
         var dirs=new List<DirectoryInfo>();
         foreach(var e in root.EnumerateFileSystemInfos()){
             if((e.Attributes&FileAttributes.ReparsePoint)!=0)continue;
@@ -109,7 +136,9 @@ static class Files {
                         .Cast<Match>().Where(v=>v.Groups[1].Success).Select(v=>v.Groups[1].Value.Trim()).Where(v=>v!="").ToArray();
                     string res=Path.Combine(root,"resource");
                     m.Packed=Directory.EnumerateFiles(root,"*.pat").Any()||Directory.Exists(res)&&Walk(res).Any(Packages.IsPak);
-                    m.HasManifest=File.Exists(Path.Combine(root,"extensions","manifest.gem"));
+                    string extensions=Path.Combine(root,"extensions");
+                    m.HasManifest=Directory.Exists(extensions)&&Walk(extensions).Any(p=>p.EndsWith(".gem",StringComparison.OrdinalIgnoreCase));
+                    m.HasOptions=m.HasManifest&&File.Exists(Path.Combine(root,ModSettings.SchemaPath));
                     if(!m.Packed&&!Directory.Exists(res)&&!m.HasManifest)m.Issue="missing resources";
                 }catch(Exception){m.Issue="unreadable";}
                 mods[m.Id]=m;
@@ -120,33 +149,48 @@ static class Files {
     public static string Token(string id){
         if(Regex.IsMatch(id,@"\Aworkshop/[0-9]+\z"))return "mod_"+id.Substring(9)+":0";
         if(Regex.IsMatch(id,@"\Alocal/[\w -]+\z")&&!Regex.IsMatch(id,@"(?i)^local/mod_\d+$"))return id.Substring(6)+":0";
-        throw new InvalidDataException(T("无效模组标识：","Invalid mod ID: ")+id);
+        throw Failure(msg=>new InvalidDataException(msg),"无效模组标识：","Invalid mod ID: ",id);
     }
     public static List<string> Validate(IEnumerable<string> keys){
         var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var list=keys.ToList();
         if(list.Count>4096)throw new InvalidDataException();
         foreach(string id in list){
-            if(id==null||id.Length>255||!names.Add(id)||PatchId.IsMatch(id))throw new InvalidDataException(T("列表无效、含重复项或旧补丁。","Invalid list, duplicate or old patch."));
+            if(id==null||id.Length>255||!names.Add(id)||PatchId.IsMatch(id))throw Failure(msg=>new InvalidDataException(msg),"列表无效、含重复项或旧补丁。","Invalid list, duplicate or old patch.");
             Token(id);
         }
         return list;
     }
-    public static void SaveList(string path,List<string> keys){
+    static HashSet<string> OverrideKeys(IEnumerable<string> values){
+        var keys=new HashSet<string>();
+        foreach(var key in values){
+            if(string.IsNullOrEmpty(key)||key.Length>1024||!(Script(key)||MissionMerge.IsMi(key)&&Safe(key))||
+                !keys.Add(key)||keys.Count>4096)throw new InvalidDataException("Invalid file override");
+        }
+        return keys;
+    }
+    public static void SaveList(string path,List<string> keys,IEnumerable<string> overrides=null){
         if(!path.EndsWith(".json",StringComparison.OrdinalIgnoreCase)||Path.GetFileName(path).Equals("gem-patch.json",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException();
-        var json=new JavaScriptSerializer().Serialize(new {format="gem-order-1",game="400750",mods=Validate(keys)});
+        var doc=new Dictionary<string,object>{{"format","gem-order-1"},{"game","400750"},{"mods",Validate(keys)}};
+        var rules=OverrideKeys(overrides??Array.Empty<string>());
+        if(rules.Count!=0)doc["forceOverrides"]=rules.OrderBy(k=>k,StringComparer.Ordinal).ToArray();
+        var json=new JavaScriptSerializer().Serialize(doc);
         Replace(path,Bytes(json),null,null);
     }
-    public static List<string> LoadList(string path){
+    public static List<string> LoadList(string path)=>LoadList(path,out _);
+    public static List<string> LoadList(string path,out HashSet<string> overrides){
         var doc=new JavaScriptSerializer().DeserializeObject(Utf.GetString(Read(path)).TrimStart('\uFEFF')) as Dictionary<string,object>;
         if(doc==null||!Equals(doc["format"],"gem-order-1")||!Equals(doc["game"],"400750")||!(doc["mods"] is object[] values))throw new InvalidDataException("GEM list");
+        overrides=doc.TryGetValue("forceOverrides",out var raw)
+            ?OverrideKeys((raw as object[]??throw new InvalidDataException("Invalid file overrides")).Cast<string>())
+            :new HashSet<string>();
         return Validate(values.Cast<string>());
     }
     public static void Replace(string path, byte[] data,string backup,byte[] expected){
         string tmp=Path.Combine(Path.GetDirectoryName(path),".gem-"+Guid.NewGuid().ToString("N"));
         using(var fs=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write)) fs.Write(data,0,data.Length);
         try {
-            if(expected!=null&&!expected.SequenceEqual(Read(path)))throw new IOException(T("配置已变化，请重新读取。","Profile changed. Reload first."));
+            if(expected!=null&&!expected.SequenceEqual(Read(path)))throw Failure(msg=>new IOException(msg),"配置已变化，请重新读取。","Profile changed. Reload first.");
             if(File.Exists(path)){ Check(path);File.Replace(tmp,path,backup); }
             else File.Move(tmp,path);
         } finally {if(File.Exists(tmp))File.Delete(tmp);}
@@ -208,14 +252,21 @@ class Profile {
         string block="{mods"+string.Concat(keys.Select(id=>nl+"\t\t"+(originals.TryGetValue(id,out var t)?t:"\""+Files.Token(id)+"\"")))+nl+"\t}";
         return Files.Bytes((start<0?text.Substring(0,end)+nl+"\t"+block+nl:text.Substring(0,start)+block)+text.Substring(end));
     }
+    public static string RunningProcess(){
+        foreach(var name in new[]{"call_to_arms","call_to_arms_ed","call_to_arms_server"}){
+            var matches=Process.GetProcessesByName(name);
+            foreach(var p in matches)p.Dispose();
+            if(matches.Length>0)return name;
+        }
+        return null;
+    }
     public static void EnsureClosed(){
-        foreach(var n in new[]{"call_to_arms","call_to_arms_ed","call_to_arms_server"})
-            if(Process.GetProcessesByName(n).Length!=0)throw new IOException(T("请先关闭游戏和编辑器。","Close the game and editor first."));
+        if(RunningProcess()!=null)throw Failure(msg=>new IOException(msg),"请先关闭游戏、编辑器和服务器。","Close the game, editor and server first.");
     }
     public Profile Save(List<string> ids){
         EnsureClosed();
         var data=Render(ids);
-        if(!Raw.SequenceEqual(Files.Read(PathName)))throw new IOException(T("请重新读取配置。","Reload the profile first."));
+        if(!Raw.SequenceEqual(Files.Read(PathName)))throw Failure(msg=>new IOException(msg),"请重新读取配置。","Reload the profile first.");
         if(!Raw.SequenceEqual(data))
             Files.Replace(PathName,data,Path.Combine(Path.GetDirectoryName(PathName),"options.gem-"+Guid.NewGuid().ToString("N")+".bak"),Raw);
         return Open(PathName);

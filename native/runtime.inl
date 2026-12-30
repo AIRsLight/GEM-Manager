@@ -69,11 +69,55 @@ struct Mounts {
     Mounts(GemReadLayer reader,void* ctx,GemReport& stats):read(reader),context(ctx),report(stats){}
 
     delta::Plans plans;
+    GemExpand expand=nullptr;
+    std::set<string> created;
+    unsigned expansions=0;
+    std::set<string> nativeOnly;
     std::map<string,std::set<uint32_t>> nativeFallbacks;
     std::set<string> shadowed;
+    static bool missionSelector(SV name){
+        return name.substr(0,4)=="map/"||name.substr(0,6)=="regex:";
+    }
+    // The host matches only indexed mission paths. Preserve regex escapes such
+    // as \D; glob paths, like exact resource keys, are case-normalized here.
+    static string missionPattern(const string& name){
+        if(name.rfind("regex:",0)==0){
+            if(name.size()==6||std::any_of(name.begin(),name.end(),[](unsigned char c){return c<32||c>126;}))
+                delta::fail("invalid mission regex");
+            return name;
+        }
+        auto pattern=lower(name);
+        if(pattern.rfind("map/",0)!=0||pattern.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_./-!()[]+ *?")!=string::npos)
+            delta::fail("invalid mission pattern");
+        return pattern;
+    }
+    static bool isPattern(const string& name){
+        return name.rfind("regex:",0)==0||name.find_first_of("*?")!=string::npos;
+    }
+    std::vector<string> scriptTargets(uint32_t layer,const string& name,bool copiesOnly){
+        if(!expand)delta::fail("script patterns require host expansion");
+        if(++expansions>512)delta::fail("too many script patterns");
+        if(std::any_of(name.begin(),name.end(),[](unsigned char c){return c<32||c>126;}))
+            delta::fail("invalid script pattern");
+        std::vector<const char*> extra;
+        if(!copiesOnly)for(auto& path:created)extra.push_back(path.c_str());
+        GemLayer matches{};
+        if(expand(context,layer,name.c_str(),copiesOnly?1:0,
+                  {extra.data(),static_cast<uint32_t>(extra.size())},&matches)!=GEM_OK)
+            delta::fail("script pattern expansion failed");
+        if(matches.count>maxScripts||(matches.count&&!matches.paths))delta::fail("script match limit");
+        if(!copiesOnly&&!matches.count)delta::fail("no matching scripts: "+name);
+        std::vector<string> paths;
+        for(uint32_t i=0;i<matches.count;++i){
+            auto path=key(matches.paths[i]);
+            if(path==placementPath||(!paths.empty()&&path<=paths.back()))delta::fail("invalid script match: "+path);
+            paths.push_back(std::move(path));
+        }
+        return paths;
+    }
     // Project the author's compatibility copies out of THIS layer only. Walk
     // conditional declarations too: an inactive edit must not leak via resource/.
-    void preferExtension(uint32_t layer,const sdl::Block& root){
+    void preferExtension(uint32_t layer,const sdl::Block& root,const std::vector<string>& linked){
         bool automatic=false;
         std::set<string> targets;
         auto exact=[](const string& raw){
@@ -90,6 +134,7 @@ struct Mounts {
             else targets.insert(exact(delta::literal(row.atoms[1])));
         }
         if(automatic){
+            targets.insert(linked.begin(),linked.end());
             auto collectTargets=[&](auto&& self,const sdl::Block& row)->void{
                 if(row.head()=="when"){
                     for(size_t i=1;i<row.children.size();++i)self(self,row.children[i]);
@@ -98,19 +143,20 @@ struct Mounts {
                 if(row.head()=="prefer_extension")return;
                 if(row.atoms.size()!=2)delta::fail("invalid extension target");
                 auto name=delta::literal(row.atoms[1]);
-                if(row.head()=="mission"){
-                    auto pattern=lower(name);
-                    if(pattern.rfind("map/single/",0)&&pattern.rfind("map/multi/",0))
-                        delta::fail("invalid mission pattern");
-                    targets.insert(pattern);
-                }else if(row.head()=="merge")targets.insert(delta::scopePath(name));
+                if(row.head()=="mission")targets.insert(missionPattern(name));
+                else if((row.head()=="patch"||row.head()=="merge")&&isPattern(name)){
+                    auto paths=scriptTargets(layer,name,true);
+                    targets.insert(paths.begin(),paths.end());
+                }
+                else if(row.head()=="merge")targets.insert(delta::scopePath(name));
                 else if(row.head()=="patch"||row.head()=="create")targets.insert(delta::target(name));
                 else delta::fail("unknown declaration");
             };
             for(auto& row:root.children)collectTargets(collectTargets,row);
         }
         for(auto& path:targets){
-            if(path.rfind("map/",0)==0){
+            if(nativeOnly.count(path))continue;
+            if(missionSelector(path)){
                 nativeFallbacks[path].insert(layer);
                 continue;
             }
@@ -134,26 +180,44 @@ struct Mounts {
     string location;
     unsigned steps=0;
     size_t payloadBytes=0;
-    void manifest(uint32_t layer,const std::set<string>& inputs){
-        location="#"+std::to_string(layer)+" extensions/manifest.gem";
+    // All declarations in a sidecar are bound to the filename, including
+    // inside inactive guards. Never infer a target from a payload or an include.
+    static void bindFile(sdl::Block& row,const string& path){
+        if(row.head()=="when"){
+            for(size_t i=1;i<row.children.size();++i)bindFile(row.children[i],path);
+            return;
+        }
+        bool mission=path.rfind("map/",0)==0;
+        if(row.open!='{'||row.atoms.size()!=1||row.children.empty()||
+            (mission?row.head()!="mission":row.head()!="patch"&&row.head()!="merge"&&row.head()!="create"))
+            delta::fail("expected a declaration without a target; the file targets /"+path);
+        row.atoms.push_back("\""+string(mission?"":"/")+path+"\"");
+    }
+    void manifest(uint32_t layer,const std::set<string>& inputs,const std::vector<string>& linked,const string& pathKey){
+        bool global=pathKey.empty();
+        string fileKey=global?"extensions/manifest.gem":"extensions/"+pathKey+".gem";
+        location="#"+std::to_string(layer)+" "+fileKey;
         GemBytes bytes{};
-        if(fetch(layer,"extensions/manifest.gem",&bytes)!=GEM_OK)throw GEM_INVALID;
+        if(fetch(layer,fileKey.c_str(),&bytes)!=GEM_OK)throw GEM_INVALID;
         // Resolver buffers expire on the next read. Own this text while reading fragments.
         string raw(text(bytes));
         unsigned budget=100000;
         auto doc=sdl::parse(raw,budget);
-        if(!doc.atoms.empty()||doc.children.size()!=1)delta::fail("expected {extension ...}");
-        auto& root=doc.children.front();
-        if(root.open!='{'||root.head()!="extension"||root.atoms.size()!=1||root.interleaved)
+        if(!doc.atoms.empty()||(global&&doc.children.size()!=1))delta::fail("invalid extension document");
+        auto& root=global?doc.children.front():doc;
+        if(global&&(root.open!='{'||root.head()!="extension"||root.atoms.size()!=1||root.interleaved))
             delta::fail("expected {extension ...}");
         auto prefix=location;
         // Catch obsolete declarations even inside inactive conditional branches.
         auto rejectLegacy=[&](auto&& self,const sdl::Block& row)->void{
             if(row.head()=="register")delta::fail("register removed: use patch + append (include ...) instead");
+            if(row.head()=="create"&&row.atoms.size()==2&&isPattern(delta::literal(row.atoms[1])))
+                delta::fail("create requires an exact path");
             if(row.head()=="when")for(size_t i=1;i<row.children.size();++i)self(self,row.children[i]);
         };
         for(auto& row:root.children)rejectLegacy(rejectLegacy,row);
-        preferExtension(layer,root);
+        if(global)preferExtension(layer,root,linked);
+        else for(auto& row:root.children)bindFile(row,pathKey);
         auto fragment=[&](const sdl::Block& row){
             if(row.children.size()!=1)delta::fail("expected {file \"...\"}");
             auto& f=row.children.front();
@@ -162,12 +226,14 @@ struct Mounts {
             return delta::literal(f.atoms[1]);
         };
         auto queue=[&](std::vector<delta::Op>& dest,string op,string selector,string payload){
-            if(++steps>4096 || (payloadBytes+=payload.size())>maxTotal)throw GEM_LIMIT;
+            if(++steps>16384)delta::fail("expanded script operation limit (16384)");
+            if((payloadBytes+=payload.size())>maxTotal)throw GEM_LIMIT;
             dest.push_back({layer,std::move(op),std::move(selector),std::move(payload),location});
         };
         auto lookup=[&](const sdl::Block& b,string arg){
+            if(b.head()=="config")return delta::configured(b,arg,layer,query,context);
             if(b.atoms.size()!=2||(b.head()!="mod"&&b.head()!="before"&&b.head()!="file"))
-                delta::fail("expected mod, before or file at extension level");
+                delta::fail("expected mod, before, file or config at extension level");
             if(b.head()=="file"){
                 if(arg.front()!='/'||arg.find('\\')!=string::npos||arg.find("//")!=string::npos)
                     delta::fail("expected /resource-relative/file");
@@ -228,23 +294,36 @@ struct Mounts {
                 if(row.children.size()!=1||ref.open!='{'||ref.head()!="include"||
                     ref.atoms.size()!=2||!ref.children.empty())delta::fail("expected {include \"/map/...mi\"}");
                 auto include=delta::literal(ref.atoms[1]);
-                if(include.front()!='/'||include.find('\\')!=string::npos||
-                   name.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_./-!()[]+ *")!=string::npos)
+                if(include.front()!='/'||include.find('\\')!=string::npos)
                     delta::fail("invalid mission path");
                 if(missions.size()>=2048)throw GEM_LIMIT;
-                missions.push_back({layer,lower(name),canonicalPath(include.c_str())});
-            }else if(row.head()=="patch"){
-                auto path=delta::target(name);
-                actions(actions,row,0,plans[path]);
-            }else if(row.head()=="create"||row.head()=="merge"){
-                auto path=row.head()=="create"?delta::target(name):delta::scopePath(name);
-                auto ref=fragment(row);
-                auto file=canonicalPath(ref.c_str());
-                if(file.size()<5 || file.substr(file.size()-4)!=".inc" || !inputs.count(file))
-                    delta::fail("missing local extensions/ fragment: "+ref);
-                GemBytes data{};
-                if(fetch(layer,file.c_str(),&data)!=GEM_OK)throw GEM_INVALID;
-                queue(plans[path],row.atoms[0],"/",string(text(data)));
+                missions.push_back({layer,missionPattern(name),canonicalPath(include.c_str())});
+            }else if(row.head()=="patch"||row.head()=="create"||row.head()=="merge"){
+                const bool bulk=isPattern(name);
+                if(bulk&&(!global||row.head()=="create"))delta::fail("expected an exact path");
+                auto paths=bulk?scriptTargets(layer,name,false):std::vector<string>{
+                    row.head()=="merge"?delta::scopePath(name):delta::target(name)};
+                auto rule=location;
+                string payload;
+                for(auto& path:paths){
+                    if(nativeOnly.count(path))continue;
+                    location=bulk?rule+" -> /"+path:rule;
+                    if(row.head()=="patch"){
+                        actions(actions,row,0,plans[path]);
+                        continue;
+                    }
+                    if(payload.empty()){
+                        auto ref=fragment(row);
+                        auto file=canonicalPath(ref.c_str());
+                        if(file.size()<5 || file.substr(file.size()-4)!=".inc" || !inputs.count(file))
+                            delta::fail("missing local extensions/ fragment: "+ref);
+                        GemBytes data{};
+                        if(fetch(layer,file.c_str(),&data)!=GEM_OK)throw GEM_INVALID;
+                        payload=string(text(data));
+                    }
+                    if(row.head()=="create")created.insert(path);
+                    queue(plans[path],row.atoms[0],"/",payload);
+                }
             }else delta::fail("unknown declaration");
         };
         for(auto& row:root.children)if(row.head()!="prefer_extension")declare(declare,row);
@@ -274,7 +353,22 @@ struct Mounts {
                 if (!ids.empty() && ids.back() == i+1) throw GEM_DUPLICATE;
                 ids.push_back(i+1);
             }
-            if(inputs.count("extensions/manifest.gem"))manifest(i+1,inputs);
+            // Resolve the whole layer first: prefer_extension must hide copies
+            // before any manifest conditions inspect the available files.
+            std::vector<string> linked;
+            for(auto& file:inputs){
+                constexpr SV prefix="extensions/";
+                if(file=="extensions/manifest.gem"||file.size()<=prefix.size()+4||file.substr(file.size()-4)!=".gem")continue;
+                location="#"+std::to_string(i+1)+" "+file;
+                auto path=file.substr(prefix.size(),file.size()-prefix.size()-4);
+                bool mission=(path.rfind("map/single/",0)==0||path.rfind("map/multi/",0)==0)&&
+                    path.size()>3&&path.substr(path.size()-3)==".mi";
+                if(!mission&&!allowed(path))delta::fail("unsupported extension target: /"+path);
+                if(linked.size()>=4096)throw GEM_LIMIT;
+                linked.push_back(path);
+            }
+            if(inputs.count("extensions/manifest.gem"))manifest(i+1,inputs,linked,{});
+            for(auto& path:linked)if(!nativeOnly.count(path))manifest(i+1,inputs,linked,path);
             location.clear();
         }
     }
@@ -365,11 +459,16 @@ struct Mounts {
         auto execute=[&](auto&& self,const delta::Op& op)->void{
             location=op.location;
             if(op.kind=="when"){
-                if(record(op.layer,delta::testScript(current,op,budget)))
+                if(record(op.layer,delta::testScript(current,op,budget,query,context)))
                     for(auto& inner:op.branch)self(self,inner);
                 return;
             }
-            delta::apply(current,path,op,budget,op.kind=="append"?&imports[path]:nullptr);
+            if(op.kind=="append"){
+                auto& tracked=imports[path];
+                auto before=tracked.targets.size();
+                delta::apply(current,path,op,budget,&tracked);
+                if(before!=tracked.targets.size())tracked.location=op.location;
+            }else if(!delta::apply(current,path,op,budget,nullptr))return;
             contributors[path].insert(op.layer);
             edited=true;
         };
@@ -402,7 +501,7 @@ struct Mounts {
         GemPlacement legacy{};
         Rules rules;
         for (auto& [path, ids] : files) {
-            if(plans.count(path))continue;
+            if(plans.count(path)||nativeOnly.count(path))continue;
             bool linked = path == skillsFile && !rules.empty();
             if ((!linked && ids.size() < 2) || path.rfind("gem_extensions/", 0) == 0) continue;
             Copies current;
@@ -472,7 +571,7 @@ struct Mounts {
         delta::IncludeCheck checkIncludes{*batch.next,effective,this,{},{},{}};
         for(auto& [path,tracked]:imports){
             if(tracked.targets.empty())continue;
-            location="extensions/manifest.gem: append /"+path;
+            location=tracked.location;
             report.includes+=static_cast<uint32_t>(tracked.targets.size());
             if(report.includes>4096)throw GEM_LIMIT;
             checkIncludes.finish(batch,path,tracked);
@@ -491,6 +590,16 @@ int gem_reapply(GemStore* store, uint64_t revision, uint32_t mode,
 int gem_reapply_with_query(GemStore* store, uint64_t revision, uint32_t mode,
                 const GemLayer* layers, uint32_t count, GemReadLayer read,
                 void* context, GemReport* report,GemQuery query) {
+    return gem_reapply_with_policy(store,revision,mode,layers,count,read,context,report,query,{});
+}
+int gem_reapply_with_policy(GemStore* store, uint64_t revision, uint32_t mode,
+                const GemLayer* layers, uint32_t count, GemReadLayer read,
+                void* context, GemReport* report,GemQuery query,GemLayer overrides) {
+    return gem_reapply_with_patterns(store,revision,mode,layers,count,read,context,report,query,overrides,nullptr);
+}
+int gem_reapply_with_patterns(GemStore* store, uint64_t revision, uint32_t mode,
+                const GemLayer* layers, uint32_t count, GemReadLayer read,
+                void* context, GemReport* report,GemQuery query,GemLayer overrides,GemExpand expand) {
     if (report) *report = {};
     if (!store || !revision) return GEM_INVALID;
     try {
@@ -505,7 +614,12 @@ int gem_reapply_with_query(GemStore* store, uint64_t revision, uint32_t mode,
         if (mode == GEM_OFFLINE_SHARED_VIEW) {
             Mounts mounts(read,context,stats);
             mounts.query=query;
+            mounts.expand=expand;
             try{
+                if(overrides.count>500000)throw GEM_LIMIT;
+                if(overrides.count&&!overrides.paths)throw GEM_INVALID;
+                for(uint32_t i=0;i<overrides.count;++i)
+                    mounts.nativeOnly.insert(canonicalPath(overrides.paths[i]));
                 mounts.index(layers,count);
                 mounts.rebuild(batch);
             }catch(const delta::Error& error){
@@ -590,7 +704,7 @@ int gem_check_mount(const GemView* view, const GemLayer* mounted, GemCoverage* r
     if (!view || !mounted || (mounted->count && !mounted->paths)) return GEM_INVALID;
     try {
         const auto& files = view->data->files;
-        if (mounted->count > 1024) return GEM_LIMIT;
+        if (mounted->count > maxScripts) return GEM_LIMIT;
         std::set<string> seen;
         uint32_t shared = 0;
         for (uint32_t i = 0; i < mounted->count; ++i) {

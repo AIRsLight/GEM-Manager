@@ -55,6 +55,11 @@ partial class Main {
             if(request!=serial||job.IsCancellationRequested)return;
             ruleFindings=items;
         }catch(OperationCanceledException) when(job.IsCancellationRequested){}
+        catch(Exception ex){
+            if(request!=serial||job.IsCancellationRequested)return;
+            LogFailure("Rule checks",ex);
+            ruleFindings=new List<Finding>{new Finding{Group="GEM",Level=Severity.Warning,Message=ex.Message}};
+        }
         finally{
             if(checkingRules==job){
                 checkingRules=null;
@@ -82,7 +87,7 @@ partial class Main {
                 report=await Task.Run(()=>{
                     token.ThrowIfCancellationRequested();
                     var scan=new Audit();
-                    if(snapshot==null)throw new InvalidOperationException(T("没有可审查的文件列表。","No reviewable file list."));
+                    if(snapshot==null)throw Failure(msg=>new InvalidOperationException(msg),"没有可审查的文件列表。","No reviewable file list.");
                     if(fallback)scan.Items.Add(new Finding{Level=Severity.Error,Group="GEM",Message=T("合并审查失败，仅检查原生顺序。","Merge review failed. Checked native order only.")});
                     var throttle=System.Diagnostics.Stopwatch.StartNew();
                     scan.Run(folder,snapshot,token,s=>{
@@ -98,11 +103,16 @@ partial class Main {
             progressText=T("已检查 ","Checked ")+report.count+T(" 份最终文件，已过滤原版提示 "," final files. Base hints suppressed: ")+report.inherited;
             scanning=false;
             PublishChecks(report.items);
+            Record("Static checks",$"Checked {report.count} final files · Suppressed {report.inherited} base hints · "+
+                string.Join(", ",checks.GroupBy(f=>f.Level).Select(g=>g.Key+": "+g.Count())),
+                checks.Any(f=>f.Level==Severity.Error)?Severity.Warning:Severity.Hint,
+                string.Join("\n",checks.Where(f=>f.Level==Severity.Error).Take(12).Select(f=>$"{f.ModId} {f.Path}:{f.Line}")));
         }catch(OperationCanceledException) when(token.IsCancellationRequested){}
         catch(Exception ex){
             if(request!=serial||token.IsCancellationRequested)return;
             scanning=false;
             failure=T("静态检查未完成","Incomplete scan");
+            LogFailure("Static checks",ex);
             progressText=ex.Message;
             PublishChecks(new List<Finding>{new Finding{Group="GEM",Level=Severity.Warning,Message=failure+" · "+ex.Message}});
         }finally{
@@ -186,7 +196,7 @@ partial class Main {
         var summary=string.Join("\n",sorted.Select((id,i)=>(i+1)+". "+mods[id].Name).Take(22));
         if(sorted.Count>22)summary+="\n…";
         if(!Confirm(T("根据本地声明调整排序草稿？不会启用其他模组。","Reorder the draft by local declarations? No other mods will be enabled.")+"\n\n"+summary))return;
-        ids=sorted.ToList();Changed(Selected(order));
+        ids=sorted.ToList();DraftChanged(Selected(order));
     }
     void ShowFindings(bool selected){
         queryDelay.Stop();locked=true;
@@ -214,7 +224,8 @@ partial class Main {
         var f=Findings.SelectedItem as Finding;
         var sourceLine=f?.HasSource==true;
         bool macro=f!=null&&(f.Group==T("宏冲突","Macro conflict")||MissionMerge.IsMi(f.Path));
-        B("Details").Content=macro?T("查看脚本","View script"):T("查看对应行","View line");
+        B("Details").Content=f?.Sites!=null?T($"跳转到定义（{f.Sites.Count}）",$"Go to definition ({f.Sites.Count})"):
+            macro?T("查看脚本","View script"):T("查看对应行","View line");
         B("Details").IsEnabled=sourceLine||macro;
         L("FileName").Text=f?.Location??(scanning?T("后台检查中…","Scanning…"):T("没有匹配的记录","No matching results"));
         var detail=f?.Message??(failure!=""?failure:T("仅按本地 mod.info 声明检查依赖。","Only local mod.info requirements are used."));
@@ -223,6 +234,7 @@ partial class Main {
     }
     void OpenFinding(){
         if(!(Findings.SelectedItem is Finding f))return;
+        if(f.Sites!=null){OpenSites(f);return;}
         if((f.Group==T("宏冲突","Macro conflict")||MissionMerge.IsMi(f.Path))&&result!=null&&result.Paths.TryGetValue(f.Path,out var entry)){
             ReviewScript(entry);return;
         }
@@ -241,6 +253,48 @@ partial class Main {
                 if(dlg.IsVisible)preview.Display(src,1,from+1,f.Line);
             }catch(Exception ex){if(dlg.IsVisible)preview.Display(ex.Message,3);}
         };
+        dlg.ShowDialog();
+    }
+    void OpenSites(Finding f){
+        var sites=f.Sites;
+        var snapshot=result;
+        var dlg=Dialog(f.Title,1120,760);
+        var panel=new DockPanel{Margin=new Thickness(16),Background=Win.Background};dlg.Content=panel;
+        var head=Caption(f.Message);head.Foreground=ColorBrush(f.Tone);head.MaxHeight=66;head.ToolTip=f.Summary;Docked(panel,head);
+        var nav=new DockPanel{Margin=new Thickness(0,4,0,10)};Docked(panel,nav);
+        var compare=new Button{Content=T("对比文件","Compare files"),Margin=new Thickness(8,0,0,0)};
+        Docked(nav,compare,Dock.Right);
+        var next=new Button{Name="NextSite",Content=T("下一处","Next"),Margin=new Thickness(6,0,0,0)};
+        var prev=new Button{Name="PreviousSite",Content=T("上一处","Previous"),Margin=new Thickness(8,0,0,0)};
+        Docked(nav,next,Dock.Right);Docked(nav,prev,Dock.Right);
+        var count=Caption("");Docked(nav,count,Dock.Left);
+        var select=new ComboBox{Name="DefinitionSites",ItemsSource=sites,MinWidth=0};
+        nav.Children.Add(select);
+        var preview=new ScriptView();panel.Children.Add(preview);
+        int request=0;
+        next.IsEnabled=prev.IsEnabled=sites.Count>1;
+        next.Click+=(s,e)=>select.SelectedIndex=(select.SelectedIndex+1)%sites.Count;
+        prev.Click+=(s,e)=>select.SelectedIndex=(select.SelectedIndex+sites.Count-1)%sites.Count;
+        compare.Click+=(s,e)=>{
+            if(select.SelectedItem is FindingSite site&&snapshot!=null&&snapshot.Paths.TryGetValue(site.Path,out var entry)){
+                int index=entry.Providers.Where(i=>snapshot.Layers[i][site.Path]==site.Source).DefaultIfEmpty(-1).First();
+                ScriptDialog(dlg,snapshot,entry,index);
+            }
+        };
+        select.SelectionChanged+=async(s,e)=>{
+            if(!(select.SelectedItem is FindingSite site))return;
+            int id=++request;
+            count.Text=(select.SelectedIndex+1)+" / "+sites.Count;
+            select.ToolTip=site.ToString();
+            dlg.Title=site.Path+":"+site.Line+"  ·  "+f.Group;
+            compare.IsEnabled=snapshot!=null&&snapshot.Paths.ContainsKey(site.Path);
+            preview.Display(T("正在定位…","Locating…"),3);
+            try{
+                var text=await Task.Run(()=>Preview(site.Patch??site.Source.Read()));
+                if(dlg.IsVisible&&id==request)preview.Display(text,1,marked:site.Line);
+            }catch(Exception ex){if(dlg.IsVisible&&id==request)preview.Display(ex.Message,3);}
+        };
+        dlg.Loaded+=(s,e)=>select.SelectedIndex=0;
         dlg.ShowDialog();
     }
 }

@@ -1,0 +1,16 @@
+; Included inside the mission. Add your own actions after the event.
+{Helpers
+    {event "gem_conquest_hook/ready"}
+    {triggers
+        {"gem_conquest_hook/start"
+            {condition}
+            {actions
+                {"event"
+                    {event "gem_conquest_hook/ready"}
+                    {mode set}
+                    {delay $config.delay}
+                }
+            }
+        }
+    }
+}

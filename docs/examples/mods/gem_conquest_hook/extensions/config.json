@@ -1,0 +1,10 @@
+{
+  "options": [
+    {
+      "id": "delay", "type": "slider", "default": 2, "min": 0, "max": 60, "step": 0.5,
+      "label": "开局事件延迟（秒）", "labelEn": "Start event delay (seconds)",
+      "description": "在生成的 start.mi 中查看编译后的 delay 值。",
+      "descriptionEn": "Inspect the compiled delay in the generated start.mi."
+    }
+  ]
+}

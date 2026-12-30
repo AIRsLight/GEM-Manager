@@ -60,7 +60,91 @@ struct Fixture {
 };
 int main(){
     Files base{{path,stock}};
+    const string side="extensions/"+path+".gem";
+    Files standalone{{side,R"({patch {modify "visions/tank/h_fov" {value 92}}
+        {when {exists "visions/unused"} {remove "visions/unused"}} {append "visions" {"probe"}}})"}};
+    Fixture perFile({base,standalone});
+    assert(perFile.error.empty()&&perFile.result.at(path).find("h_fov 92")!=string::npos);
+    assert(perFile.result.at(path).find("unused")==string::npos&&perFile.result.at(path).find("probe")!=string::npos);
+    assert(perFile.owners==std::vector<uint32_t>{1});
+    Files mixedFiles{{config,R"({extension {prefer_extension}
+        {patch "/set/vision/vision.set" {append "visions" {pre 1}}}})"},
+        {side,R"({patch {modify "visions/pre" {value 2}}})"},{path,"{stale}"}};
+    Fixture coexist({base,mixedFiles});
+    assert(coexist.error.empty()&&coexist.result.at(path).find("{pre 2}")!=string::npos);
+    assert(coexist.result.at(path).find("stale")==string::npos);
+    mixedFiles[config]="{extension {prefer_extension}}";
+    mixedFiles[side]=R"({patch {when {exists "visions/missing"} {remove "visions"}}})";
+    assert(Fixture({base,mixedFiles}).result.at(path)==stock);
+    for(string bad:{"{patch", "{patch {remove \"wrong\"}}", "{patch \"/set/other.inc\" {remove \"visions\"}}",
+         "{patch {append \"visions\" (include \"missing.inc\")}}"}){
+        Fixture invalid({base,{{side,bad}}});
+        assert(invalid.error.find(side)!=string::npos);
+    }
+    const string missionSide="extensions/map/single/test/0.mi.gem";
+    assert(Fixture({base,{{missionSide,R"({mission {include "/map/menu/main.mi"}})"}}}).error.empty());
+    for(string selector:{"map/**/*.mi",R"(regex:map/(single|multi)/.*\.mi)"}){
+        string rule="{mission \""+selector+"\" {include \"/map/menu/main.mi\"}}";
+        assert(Fixture({base,{{config,"{extension {prefer_extension} "+rule+"}"}}}).error.empty());
+        Fixture invalid({base,{{missionSide,rule}}});
+        assert(invalid.error.find(missionSide)!=string::npos);
+        assert(!Fixture({base,{{config,"{extension {prefer_extension \"/"+selector+"\"}}"}}}).error.empty());
+    }
     auto patch=[](string ops){return Files{{config,"{extension {patch \"/"+path+"\" "+ops+"}}"}};};
+    auto math=[&](string op){return patch("{modify \"visions/tank/h_fov\" "+op+"}");};
+    Fixture stacked({base,math("{add 3}"),math("{mul 1.5}"),math("{sub 2}"),math("{div 4}")});
+    assert(stacked.result.at(path).find("h_fov 17.5")!=string::npos&&stacked.owners.size()==4);
+    Fixture arithmeticOrder({base,{{path,"{visions {\"tank\" {h_fov 12}}}"}},math("{mul 2}"),math("{add 3}")});
+    assert(arithmeticOrder.result.at(path).find("h_fov 27")!=string::npos);
+    auto calc=[&](string initial,string op){
+        Fixture f({{{path,"{visions {tank {h_fov "+initial+"}}}"}},math(op)});
+        return f.error.empty()?f.result.at(path):"error";
+    };
+    assert(calc(".1","{add +0.2}")=="{visions {tank {h_fov 0.3}}}");
+    assert(calc("-1","{div 3}")=="{visions {tank {h_fov -0.333333}}}");
+    assert(calc("-0.000003","{mul 0.5}")=="{visions {tank {h_fov -0.000002}}}");
+    assert(calc("1000000000","{mul 0.125}")=="{visions {tank {h_fov 125000000}}}");
+    assert(calc("999999999.125","{div -2}")=="{visions {tank {h_fov -499999999.5625}}}");
+    assert(calc("0.75 ; comment\n","{sub 1}")=="{visions {tank {h_fov -0.25 ; comment\n}}}");
+    for(string bad:{"{div -0.0}","{mul 1000000000}","{add nope}","{add 2 3}","{sub 0.0000001}","{div}","{mul nan}"})
+        assert(!Fixture({base,math(bad)}).error.empty());
+    for(string bad:{"\"4\"","1 2","%damage","(* 1.5 2)","1.2.3","1000000000","0x30","."})
+        assert(calc(bad,"{add 1}")=="error");
+    assert(calc("1000000000","{div 0.000001}")=="error");
+    assert(calc("1000000000","{mul 1000000000}")=="error");
+    Files macros{{path,R"((define "rifle"
+    ("human health" tag("A") damage( 70 ) extra(4))
+    ("armor health" damage(5)) ; ("human health" damage(88))
+    ("penetration" args 10 7.5 2))
+{from "rifle" ("human health" damage(55)) ("human health" damage(65))})"}};
+    auto all=patch(R"({modify "/" {each_arg "human health" "damage" {add 3}}})");
+    Fixture calls({macros,all});
+    assert(calls.result.at(path)==R"((define "rifle"
+    ("human health" tag("A") damage( 73 ) extra(4))
+    ("armor health" damage(5)) ; ("human health" damage(88))
+    ("penetration" args 10 7.5 2))
+{from "rifle" ("human health" damage(58)) ("human health" damage(68))})");
+    Fixture arg({macros,patch(R"({modify "define:rifle/human health" {arg "damage" {mul 1.5}}}
+        {modify "define:rifle/penetration" {arg "%1" {div 2}}})")});
+    assert(arg.result.at(path).find("damage( 105 )")!=string::npos&&arg.result.at(path).find("args 10 3.75 2")!=string::npos);
+    assert(Fixture({base,all}).result.empty());
+    assert(!Fixture({macros,patch(R"({modify "from/human health" {arg "damage" {add 1}}})")}).error.empty());
+    assert(!Fixture({macros,patch(R"({modify "define:rifle/human health" {arg "missing" {add 1}}})")}).error.empty());
+    for(string bad:{"damage(1 2)","damage(%variable)","damage(1) damage(2)","damage(3) damage(x)"})
+        assert(!Fixture({{{path,"(\"human health\" "+bad+")"}},all}).error.empty());
+    Files inventory{{path,R"({game_entity {extender "inventory" {box {item "sandbag" 1}}}})"}};
+    auto addKit=patch(R"({append "game_entity/extender:inventory/Box" {item "kit" 1}})");
+    Fixture kit({inventory,addKit});
+    assert(kit.error.empty()&&kit.result.at(path).find("{box")!=string::npos);
+    assert(kit.result.at(path).find("\"kit\"")!=string::npos&&kit.result.at(path).find("\"sandbag\"")!=string::npos);
+    assert(!Fixture({inventory,patch(R"({remove "game_entity/Extender:Inventory"})")}).error.empty());
+    assert(!Fixture({base,patch(R"({remove "visions/TANK"})")}).error.empty());
+    assert(!Fixture({{{path,"{visions {BOX} {box}}"}},patch(R"({remove "visions/Box"})")}).error.empty());
+    Fixture exact({{{path,"{visions {BOX} {box}}"}},patch(R"({remove "visions/BOX"})")});
+    assert(exact.error.empty()&&exact.result.at(path).find("{box}")!=string::npos);
+    Fixture placed({inventory,patch(R"({when {exists "Game_Entity/extender:inventory/BOX"}
+        {append "game_entity/Extender:inventory/Box" before "ITEM:sandbag" {item "kit" 1}}})")});
+    assert(placed.error.empty()&&placed.result.at(path).find("\"kit\"")<placed.result.at(path).find("\"sandbag\""));
     Files a=patch(R"({modify "visions/tank/h_fov" {value 80}}
                       {append {"new" {range 80}}}
                       {remove "visions/unused"})");
@@ -230,5 +314,10 @@ int main(){
     const string skills="set/breed/presets/perks/skills.inc";
     Fixture grants({{{skills,R"((define "engineer" {speed 1} {barricade {"fortifications" "original"}}))"}},sparse});
     auto& out=grants.result.at(skills);
+    auto linkedSparse=sparse;
+    linkedSparse.erase(config);
+    linkedSparse["extensions/"+skills+".gem"]=R"({merge {file "extensions/engineer.inc"}})";
+    Fixture sparseFile({{{skills,R"((define "engineer" {speed 1} {barricade {"fortifications" "original"}}))"}},linkedSparse});
+    assert(sparseFile.error.empty()&&sparseFile.result==grants.result);
     assert(out.find("speed 1")!=string::npos && out.find("original")!=string::npos && out.find("test")!=string::npos);
 }

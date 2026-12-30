@@ -30,6 +30,7 @@ partial class Main {
         };
         list.PreviewMouseLeftButtonDown+=(s,e)=>{
             if(busy||source!=null)return;
+            if(Parent<Button>(e.OriginalSource as DependencyObject)?.Name=="ModOptions")return;
             var item=Parent<ListBoxItem>(e.OriginalSource as DependencyObject);
             if(item==null)return;
             diagnosticClick=list==order&&(Parent<TextBlock>(e.OriginalSource as DependencyObject)?.Tag as string)=="diagnostics";

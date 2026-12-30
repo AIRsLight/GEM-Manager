@@ -11,7 +11,6 @@ namespace GEM {
 // Export one replacement mod. Native copies are either omitted (including
 // inside PAK files) or explicitly marked as fallback-only in the manifest.
 sealed class ExtensionExport {
-    const string Manifest="extensions/manifest.gem";
     public readonly List<string> Converted=new List<string>(),Retained=new List<string>(),Skipped=new List<string>();
     public int Missions,Unchanged;
     bool keepNative;
@@ -26,7 +25,8 @@ sealed class ExtensionExport {
         this.game=game;this.mod=mod;this.progress=progress;this.cancel=cancel;
     }
     public string Summary=>T($"转换 {Converted.Count} 份脚本（含 {Missions} 份任务） · 原样保留 {Retained.Count} 份 · 省略相同副本 {Unchanged} 份 · 跳过 {Skipped.Count} 个文件",
-        $"Converted {Converted.Count} scripts ({Missions} missions) · Kept {Retained.Count} native · Omitted {Unchanged} identical copies · Skipped {Skipped.Count} files");
+        EnglishSummary);
+    public string EnglishSummary=>$"Converted {Converted.Count} scripts ({Missions} missions) · Kept {Retained.Count} native · Omitted {Unchanged} identical copies · Skipped {Skipped.Count} files";
     static readonly HashSet<string> Excluded=new HashSet<string>(new[]{
         ".exe",".dll",".com",".bat",".cmd",".ps1",".vbs",".msi",".scr",".lnk",".url",".hta",".sys",".asi",".pif",".regedit",".jar",".js",".wsf"
     },StringComparer.OrdinalIgnoreCase);
@@ -35,7 +35,7 @@ sealed class ExtensionExport {
     static IEnumerable<FileInfo> SourceFiles(DirectoryInfo dir,bool top=true){
         if((dir.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException(dir.FullName);
         foreach(var e in dir.EnumerateFileSystemInfos()){
-            if((e.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException(T("不能导出链接：","Cannot export links: ")+e.FullName);
+            if((e.Attributes&FileAttributes.ReparsePoint)!=0)throw Failure(msg=>new IOException(msg),"不能导出链接：","Cannot export links: ",e.FullName);
             if(e is FileInfo file)yield return file;
             else if(e is DirectoryInfo sub&&!e.Name.Equals(".git",StringComparison.OrdinalIgnoreCase)&&
                 !(top&&e.Name.Equals("tools",StringComparison.OrdinalIgnoreCase)))
@@ -116,7 +116,7 @@ sealed class ExtensionExport {
                 using var output=Create(dest);
                 Copy(input,output);
             }else{
-                if(f.Extension.Equals(".pat",StringComparison.OrdinalIgnoreCase))throw new IOException(T("无法安全改写 PAT：","Cannot safely rewrite PAT: ")+path);
+                if(f.Extension.Equals(".pat",StringComparison.OrdinalIgnoreCase))throw Failure(msg=>new IOException(msg),"无法安全改写 PAT：","Cannot safely rewrite PAT: ",path);
                 var archive=packages.Archive(f.FullName);
                 if(!archive.Entries.Any(e=>!skip.Contains(e.FullName)&&e.Name!=""))continue;
                 using var output=Create(dest);
@@ -131,24 +131,30 @@ sealed class ExtensionExport {
                 }
             }
         }
-        var manifest="{extension\n"+(keepNative?"    {prefer_extension}\n":"")+
-            string.Concat(Converted.Select(k=>rules[k]))+"}\n";
-        using(var writer=new StreamWriter(Create(Target(root,Manifest)),Files.Utf))writer.Write(manifest);
+        foreach(var key in Converted){
+            cancel.ThrowIfCancellationRequested();
+            using var writer=new StreamWriter(Create(Target(root,Packages.RuleFile(key))),Files.Utf);
+            writer.Write(rules[key]);
+        }
+        if(keepNative){
+            using var writer=new StreamWriter(Create(Target(root,Packages.Manifest)),Files.Utf);
+            writer.Write("{extension\n    {prefer_extension}\n}\n");
+        }
     }
     void Verify(string stage,Dictionary<string,Resource> layer,PackageSession packages,Core core){
         progress?.Report(T("重新编译并核对导出结果…","Recompiling and verifying output…"));
         var generated=new Mod{Root=stage,Id="local/export_test",Name=mod.Name,HasManifest=true};
         var review=Review.Run(game,new[]{generated},true,token:cancel);
         if(review.Native||review.Patch.Count!=rules.Count)
-            throw new InvalidDataException(T("回读时输出数量不匹配。","Unexpected output count on verification.")+" "+string.Join(" ",review.Warnings));
+            throw Failure(msg=>new InvalidDataException(msg),"回读时输出数量不匹配。","Unexpected output count on verification."," "+string.Join(" ",review.Warnings));
         foreach(string key in Converted){
             cancel.ThrowIfCancellationRequested();
             if(review.Layers[0].ContainsKey(key)!=keepNative||!review.Patch.TryGetValue(key,out var result))throw new InvalidDataException(key);
             var edited=packages.Read(layer[key]);
             if(keepNative&&(!review.Paths[key].NativeCopies.Contains(0)||!edited.SequenceEqual(packages.Read(review.Layers[0][key]))))
-                throw new InvalidDataException(T("原生兼容副本校验失败：","Native fallback verification failed: ")+key);
+                throw Failure(msg=>new InvalidDataException(msg),"原生兼容副本校验失败：","Native fallback verification failed: ",key);
             if(!(MissionMerge.IsMi(key)?MissionMerge.SameMission(key,edited,result):core.Equivalent(edited,result)))
-                throw new InvalidDataException(T("回读与原模组不符：","Round-trip mismatch: ")+key);
+                throw Failure(msg=>new InvalidDataException(msg),"回读与原模组不符：","Round-trip mismatch: ",key);
         }
         foreach(var key in Retained)
             if(!review.Layers[0].TryGetValue(key,out var src)||src.Size!=layer[key].Size)throw new InvalidDataException(key);
@@ -168,25 +174,25 @@ sealed class ExtensionExport {
         if(Directory.Exists(Path.Combine(mod.Root,"tools")))Skipped.Add("tools/");
         var files=SourceFiles(new DirectoryInfo(mod.Root)).ToArray();
         if(!files.Any(f=>Rel(mod.Root,f.FullName).Equals("mod.info",StringComparison.OrdinalIgnoreCase)))throw new InvalidDataException("mod.info");
-        if(files.Any(f=>Rel(mod.Root,f.FullName).Equals(Manifest,StringComparison.OrdinalIgnoreCase)))
-            throw new InvalidDataException(T("已是拓展模组，无需转换。","This mod already has an extension manifest."));
+        if(files.Any(f=>Packages.IsRule(Rel(mod.Root,f.FullName))))
+            throw Failure(msg=>new InvalidDataException(msg),"已是扩展模组，无需转换。","This mod already contains extension scripts.");
         string before=Stamp(files);
         using var packages=new PackageSession();
         using var core=new Core();
         var assets=Packages.Entries(mod,packages,files,cancel).ToList();
         var layer=Packages.Scripts(assets,packages);
         Plan(StockIndex.Get(game,cancel),layer,assets,core,packages);
-        if(rules.Count==0)throw new InvalidDataException(T(
-            "没有可安全转换的差异。只有新增资源、与原版相同或无法可靠定位的脚本时，不生成空拓展包。",
-            "No safely convertible changes. New, identical or ambiguous scripts alone do not produce an extension package."));
+        if(rules.Count==0)throw Failure(msg=>new InvalidDataException(msg),
+            "没有可安全转换的差异。只有新增资源、与原版相同或无法可靠定位的脚本时，不生成空扩展包。",
+            "No safely convertible changes. New, identical or ambiguous scripts alone do not produce an extension package.");
         Materialize(stage,files,assets,packages);
         Verify(stage,layer,packages,core);
         if(Stamp(SourceFiles(new DirectoryInfo(mod.Root)).ToArray())!=before)
-            throw new IOException(T("导出期间源文件已变动，请重试。","Source changed during export. Try again."));
-        var report=new[]{"GEM Manager 17.5 · "+mod.Id,Summary,
-            keepNative?T("已保留原生兼容副本；开启合并时拓展优先。","Native fallback copies included. Extensions take priority with merging on."):
-            T("请启用此副本并停用原模组，开启「生成合并补丁」后应用。","Enable this copy instead of the source, turn on Build merge patch and apply."),
-            "\n[EXT]"} .Concat(Converted).Concat(new[]{"\n[Native]"}).Concat(Retained)
+            throw Failure(msg=>new IOException(msg),"导出期间源文件已变动，请重试。","Source changed during export. Try again.");
+        var report=new[]{"GEM Manager "+typeof(ExtensionExport).Assembly.GetName().Version.ToString(3)+" · "+mod.Id,EnglishSummary,
+            keepNative?"Native fallback copies included. Extensions take priority with merging on.":
+            "Enable this copy instead of the source, turn on Build merge patch and apply.",
+            "\n[EXT]"} .Concat(Converted.Select(Packages.RuleFile)).Concat(new[]{"\n[Native]"}).Concat(Retained)
             .Concat(new[]{"\n[Skipped]"}).Concat(Skipped);
         using var writer=new StreamWriter(Create(Target(stage,"gem-export.txt")),Files.Utf);
         foreach(var line in report)writer.WriteLine(line);
@@ -195,14 +201,14 @@ sealed class ExtensionExport {
         if(mod.Root==null||mod.Issue!=""||mod.Patch||mod.HasManifest)throw new InvalidDataException(mod.Name);
         string dest=Path.GetFullPath(destination),parent=Path.GetDirectoryName(dest);
         if(string.IsNullOrEmpty(parent)||!Directory.Exists(parent)||Directory.Exists(dest)||File.Exists(dest))
-            throw new IOException(T("请选择一个尚不存在的名称：","Choose a new output name: ")+dest);
+            throw Failure(msg=>new IOException(msg),"请选择一个尚不存在的名称：","Choose a new output name: ",dest);
         if(zip&&!dest.EndsWith(".zip",StringComparison.OrdinalIgnoreCase))throw new InvalidDataException(".zip");
         if(!zip)Files.Token("local/"+Path.GetFileName(dest));
         var source=Path.GetFullPath(mod.Root).TrimEnd('\\','/');
         for(var d=new DirectoryInfo(parent);d!=null;d=d.Parent){
             Files.Check(d.FullName);
             if(d.FullName.Equals(source,StringComparison.OrdinalIgnoreCase)||File.Exists(Path.Combine(d.FullName,"mod.info")))
-                throw new IOException(T("请保存到模组目录以外。","Do not export inside a mod."));
+                throw Failure(msg=>new IOException(msg),"请保存到模组目录以外。","Do not export inside a mod.");
         }
         var job=new ExtensionExport(game,mod,progress,cancel){Destination=dest,keepNative=keepNative};
         cancel.ThrowIfCancellationRequested();

@@ -1,0 +1,14 @@
+{
+  "options": [
+    {
+      "id": "factor", "type": "slider", "min": 1, "max": 3, "step": 0.5, "default": 2,
+      "label": "补给量倍率", "labelEn": "Supply multiplier"
+    },
+    {
+      "id": "medkit", "type": "toggle", "default": true,
+      "label": "增放一个医疗包", "labelEn": "Add one medkit",
+      "description": "箱中已有医疗包时不再增加。",
+      "descriptionEn": "Skip crates that already contain a medkit."
+    }
+  ]
+}

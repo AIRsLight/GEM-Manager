@@ -1,0 +1,6 @@
+{mod
+    {name "GEM 04 - 征服地图脚本 / Conquest Mission Hook"}
+    {desc "在所有原版和 DLC 征服任务中设置自定义开局事件，不改变战斗数值。Requires GEM Manager 17.14+ with merging enabled. Sets a start event on stock and DLC Conquest maps."}
+    {minGameVersion "1.069"}
+    {maxGameVersion "any"}
+}

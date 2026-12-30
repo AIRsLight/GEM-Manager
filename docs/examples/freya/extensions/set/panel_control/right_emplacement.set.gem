@@ -1,0 +1,4 @@
+{patch
+    {append "panel_control" before "fin_bunker"
+        {airs_freya_radar {position 2 2} {condition "human barricade"}}}
+}

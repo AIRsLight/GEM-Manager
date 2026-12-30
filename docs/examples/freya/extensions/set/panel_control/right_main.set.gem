@@ -1,0 +1,6 @@
+{patch
+    {append "panel_control" before "gc_cp_state_move"
+        {airs_freya_slower {position 1 0} {condition "airs_freya_controls single"}}}
+    {append "panel_control" before "gc_cp_state_reverse"
+        {airs_freya_faster {position 3 0} {condition "airs_freya_controls single"}}}
+}

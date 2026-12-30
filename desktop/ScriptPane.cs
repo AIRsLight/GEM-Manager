@@ -4,12 +4,14 @@ using System.Linq;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
-using System.Windows.Documents;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
+using System.Globalization;
 using System.Windows.Media;
 using static GEM.View;
 
 namespace GEM {
-sealed class ScriptPane : Grid {
+sealed partial class ScriptPane : Grid {
     static readonly Regex Token=new Regex(
         @"(?<comment>;[^\r\n]*)|(?<str>""(?:\\.|[^""\\\r\n])*"")|(?<brace>[{}()])|(?<word>[\w./%+!-]+)",
         RegexOptions.Compiled|RegexOptions.CultureInvariant);
@@ -19,101 +21,162 @@ sealed class ScriptPane : Grid {
         StringToken=Ink("#EABC85"), Number=Ink("#B6D89B"), Braces=Ink("#AE9BED"), Directive=Ink("#F29FCA"),
         MinusBg=Ink("#6A313D"),PlusBg=Ink("#185C46");
     readonly LineGutter gutter=new LineGutter();
-    public readonly RichTextBox Editor=new RichTextBox{
-        IsReadOnly=true,IsUndoEnabled=false,IsDocumentEnabled=false,
-        FontFamily=new FontFamily("Consolas, Microsoft YaHei UI"),FontSize=14,
-        Background=Brushes.Transparent,Foreground=Normal,BorderThickness=new Thickness(0),Padding=new Thickness(6,7,6,7),
-        SelectionBrush=Ink("#4879AE"),SelectionOpacity=.65,
-        HorizontalScrollBarVisibility=ScrollBarVisibility.Auto,VerticalScrollBarVisibility=ScrollBarVisibility.Auto
-    };
+    readonly ScrollBar vertical=new ScrollBar(),horizontal=new ScrollBar{Orientation=Orientation.Horizontal};
+    readonly Surface surface;
+    string[] plain=Array.Empty<string>();
+    bool log;
+    double widest;
+    public event Action<double> Scrolled;
+    public double VerticalOffset=>vertical.Value;
+    public double ExtentHeight=>gutter.Count*LineGutter.Pitch+2*LineGutter.Top;
+    public double ViewportHeight=>surface.ActualHeight;
+    public int Marked=>gutter.Marked;
+    public int FirstVisible=>Math.Max(0,(int)((VerticalOffset-LineGutter.Top)/LineGutter.Pitch));
+    int EndVisible=>Math.Min(gutter.Count,(int)Math.Ceiling((VerticalOffset+ViewportHeight)/LineGutter.Pitch));
+    internal int CachedRows=>cache.Count;
+    internal double ScrollableWidth=>horizontal.Maximum;
+    internal bool Highlighted=>cache.Values.Any(l=>l.Highlighted);
+    internal string Code(int i)=>gutter.Rows==null?plain[i]:gutter.Rows[i].Code;
+    bool Gap(int i)=>gutter.Rows!=null&&gutter.Rows[i].Number==0;
+
+    // Native scroll thumbs span the whole file, but the drawing surface never
+    // exceeds the viewport. The line numbers stay fixed when panning sideways.
+    sealed class Surface : FrameworkElement {
+        readonly ScriptPane pane;
+        public Surface(ScriptPane owner){pane=owner;ClipToBounds=true;Cursor=Cursors.IBeam;}
+        protected override void OnRender(DrawingContext dc){
+            dc.DrawRectangle(Brushes.Transparent,null,new Rect(RenderSize));
+            pane.Draw(dc);
+        }
+    }
     public ScriptPane(){
-        Background=Ink("#101721");
-        Children.Add(gutter);Children.Add(Editor);
-        Editor.AddHandler(ScrollViewer.ScrollChangedEvent,new ScrollChangedEventHandler((s,e)=>{
-            gutter.Offset=Editor.VerticalOffset;
-            gutter.InvalidateVisual();
-        }));
-        DataObject.AddSettingDataHandler(Editor,(s,e)=>{
-            if(gutter.Rows!=null&&e.Format!=DataFormats.Text&&e.Format!=DataFormats.UnicodeText)e.CancelCommand();
-        });
-        DataObject.AddCopyingHandler(Editor,(s,e)=>{
-            if(gutter.Rows==null)return;
-            var selection=Editor.Selection;
-            int start=new TextRange(Editor.Document.ContentStart,selection.Start).Text.Count(c=>c=='\n');
-            string code=FilterCopy(selection.Text,start,gutter.Rows);
-            if(code.Length==0){e.CancelCommand();return;}
-            e.DataObject.SetData(DataFormats.UnicodeText,code);
-            e.DataObject.SetData(DataFormats.Text,code);
-        });
+        Background=Ink("#101721");Focusable=true;ClipToBounds=true;
+        surface=new Surface(this);
+        ColumnDefinitions.Add(new ColumnDefinition());
+        ColumnDefinitions.Add(new ColumnDefinition{Width=GridLength.Auto});
+        RowDefinitions.Add(new RowDefinition());
+        RowDefinitions.Add(new RowDefinition{Height=GridLength.Auto});
+        SetColumn(vertical,1);SetRow(horizontal,1);
+        Children.Add(gutter);Children.Add(surface);Children.Add(vertical);Children.Add(horizontal);
+        vertical.SmallChange=LineGutter.Pitch;horizontal.SmallChange=24;
+        vertical.ValueChanged+=(s,e)=>{
+            gutter.Offset=e.NewValue;gutter.InvalidateVisual();surface.InvalidateVisual();
+            Scrolled?.Invoke(e.NewValue);
+        };
+        horizontal.ValueChanged+=(s,e)=>surface.InvalidateVisual();
+        surface.SizeChanged+=(s,e)=>UpdateRange();
+        SetupSelection();
     }
-    internal static string FilterCopy(string selected,int start,List<ScriptDiff.Line> rows){
-        var lines=selected.Replace("\r\n","\n").Replace('\r','\n').Split('\n');
-        return string.Join("\r\n",lines.Where((line,i)=>start+i<rows.Count&&rows[start+i].Number!=0));
+    void UpdateRange(){
+        vertical.ViewportSize=vertical.LargeChange=ViewportHeight;
+        vertical.Maximum=Math.Max(0,ExtentHeight-ViewportHeight);
+        horizontal.ViewportSize=horizontal.LargeChange=surface.ActualWidth;
+        horizontal.Maximum=Math.Max(0,widest+16-surface.ActualWidth);
+        horizontal.IsEnabled=horizontal.Maximum>0;
+        // Reserve equal height in both columns, including when only one needs a thumb.
+        horizontal.Visibility=gutter.Rows!=null||horizontal.Maximum>0?Visibility.Visible:Visibility.Collapsed;
     }
-    public void ShowLines(string text,bool log=false,int first=1,int marked=0,List<ScriptDiff.Line> rows=null,bool final=false){
-        text=text.Replace("\r\n","\n").Replace('\r','\n');
-        var lines=text.Split('\n');
-        gutter.First=first;gutter.Marked=marked;gutter.Rows=rows;gutter.Count=rows?.Count??lines.Length;
-        gutter.IsFinal=final;gutter.Offset=0;
-        gutter.WidthOfNumbers=log?0:Math.Max(2,(first+gutter.Count-1).ToString().Length)*8+(rows!=null||marked>0?34:22);
-        gutter.InvalidateVisual();
-        Editor.Margin=new Thickness(gutter.WidthOfNumbers,0,0,0);
-        Editor.VerticalScrollBarVisibility=rows!=null&&!final?ScrollBarVisibility.Hidden:ScrollBarVisibility.Auto;
-        Editor.HorizontalScrollBarVisibility=rows!=null?ScrollBarVisibility.Visible:ScrollBarVisibility.Auto;
-        var p=new Paragraph{Margin=new Thickness(0),LineHeight=LineGutter.Pitch,LineStackingStrategy=LineStackingStrategy.BlockLineHeight};
-        var highlights=new Queue<(int Start,int End)>();
-        if(rows!=null){
-            int index=0;
-            foreach(var line in rows){
-                if(line.HighlightEnd>line.HighlightStart)highlights.Enqueue((index+line.HighlightStart,index+line.HighlightEnd));
-                index+=line.Code.Length+1;
-            }
-        }
-        int spans=0,pos=0;
-        void AddTo(int end,Brush color){
-            while(pos<end){
-                int next=end;Brush bg=null;
-                if(highlights.Count>0){
-                    var range=highlights.Peek();
-                    if(pos<range.Start)next=Math.Min(next,range.Start);
-                    else{
-                        next=Math.Min(next,range.End);bg=final?PlusBg:MinusBg;
-                        if(next==range.End)highlights.Dequeue();
-                    }
-                }
-                p.Inlines.Add(new Run(text.Substring(pos,next-pos)){Foreground=color,Background=bg});
-                spans++;pos=next;
-            }
-        }
-        if(!log){
+    public void ScrollToVerticalOffset(double offset){
+        vertical.Value=Math.Max(0,Math.Min(vertical.Maximum,offset));
+    }
+    protected override void OnMouseWheel(MouseWheelEventArgs e){
+        double lines=SystemParameters.WheelScrollLines;
+        var bar=(Keyboard.Modifiers&ModifierKeys.Shift)!=0?horizontal:vertical;
+        bar.Value-=e.Delta/120d*(lines<0?bar.LargeChange:lines*bar.SmallChange);
+        e.Handled=true;
+    }
+    public void ShowLines(string text,bool log=false,int first=1,int marked=0){
+        plain=text.Replace("\r\n","\n").Replace('\r','\n').Split('\n');
+        this.log=log;
+        gutter.Rows=null;gutter.Count=plain.Length;gutter.First=first;
+        gutter.Marked=marked>=first&&marked-first<plain.Length?marked:0;
+        Reset();
+        if(gutter.Marked>0)ScrollToVerticalOffset((marked-first-6)*LineGutter.Pitch);
+    }
+    public void ShowDiff(List<ScriptDiff.Line> rows,bool final){
+        plain=null;log=false;
+        gutter.Rows=rows;gutter.Count=rows.Count;gutter.First=1;gutter.Marked=0;
+        gutter.IsFinal=final;
+        Reset();
+    }
+    void Reset(){
+        ClearSelection();cache.Clear();
+        gutter.WidthOfNumbers=log?0:Math.Max(2,(gutter.First+gutter.Count-1).ToString().Length)*8+(gutter.Rows!=null||Marked>0?34:22);
+        surface.Margin=new Thickness(gutter.WidthOfNumbers,0,0,0);
+        vertical.Visibility=gutter.Rows!=null&&!gutter.IsFinal?Visibility.Collapsed:Visibility.Visible;
+        widest=0;
+        for(int i=0;i<gutter.Count;i++)widest=Math.Max(widest,LineWidth(Code(i)));
+        vertical.Value=horizontal.Value=0;UpdateRange();
+        gutter.InvalidateVisual();surface.InvalidateVisual();
+    }
+    static double LineWidth(string line){
+        double width=0;
+        foreach(char c in line)width+=c=='\t'?32:c>127?16:8;
+        return width;
+    }
+    static readonly Typeface Face=new Typeface(new FontFamily("Consolas, Microsoft YaHei UI"),FontStyles.Normal,FontWeights.Normal,FontStretches.Normal);
+    sealed class Layout {
+        public FormattedText Text;
+        public bool Highlighted;
+        public Geometry Change;
+    }
+    readonly Dictionary<int,Layout> cache=new Dictionary<int,Layout>();
+    double dpi;
+    Layout Format(int i){
+        if(cache.TryGetValue(i,out var line))return line;
+        var code=Code(i);
+        var text=new FormattedText(code,CultureInfo.InvariantCulture,FlowDirection.LeftToRight,Face,14,Normal,dpi);
+        line=new Layout{Text=text};
+        // Keep unusually long, densely tokenized lines readable without
+        // constructing an unbounded number of formatting spans.
+        if(!log&&code.Length<=32768){
             bool head=false;
-            foreach(Match m in Token.Matches(text)){
-                if(spans>=20000)break;
+            foreach(Match m in Token.Matches(code)){
                 string v=m.Value;
                 Brush color;
                 if(m.Groups["comment"].Success)color=Comment;
                 else if(m.Groups["brace"].Success){color=Braces;head=v=="{"||v=="(";}
                 else{
-                    color=m.Groups["str"].Success?StringToken:
-                        v=="define"||v=="include"?Directive:Numeric.IsMatch(v)?Number:head?Keyword:Normal;
+                    color=m.Groups["str"].Success?StringToken:v=="define"||v=="include"?Directive:
+                        Numeric.IsMatch(v)?Number:head?Keyword:Normal;
                     head=false;
                 }
                 if(color==Normal)continue;
-                AddTo(m.Index,Normal);
-                AddTo(m.Index+m.Length,color);
+                text.SetForegroundBrush(color,m.Index,m.Length);
+                line.Highlighted=true;
             }
         }
-        AddTo(text.Length,Normal);
-        var doc=new FlowDocument(p){PagePadding=new Thickness(8,LineGutter.Top,8,LineGutter.Top),
-            FontFamily=Editor.FontFamily,FontSize=Editor.FontSize,Foreground=Normal};
-        doc.PageWidth=Math.Min(1000000,Math.Max(320,lines.Max(LineWidth)+32));
-        Editor.Document=doc;
-        Editor.ScrollToHome();
+        if(gutter.Rows!=null){
+            var row=gutter.Rows[i];
+            if(row.HighlightEnd>row.HighlightStart)
+                line.Change=text.BuildHighlightGeometry(new Point(),row.HighlightStart,row.HighlightEnd-row.HighlightStart);
+        }
+        return cache[i]=line;
     }
-    static double LineWidth(string line){
-        double width=0;
-        foreach(char c in line)width+=c=='\t'?64:c>127?16:8;
-        return width;
+    void Draw(DrawingContext dc){
+        double scale=VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        if(dpi!=scale){dpi=scale;cache.Clear();}
+        int start=FirstVisible,end=EndVisible;
+        const int buffer=12;
+        if(cache.Count>end-start+buffer*2)
+            foreach(int i in cache.Keys.Where(i=>i<start-buffer||i>=end+buffer).ToArray())cache.Remove(i);
+        double x=8-horizontal.Value,measured=widest;
+        for(int i=start;i<end;i++){
+            if(Gap(i))continue;
+            var line=Format(i);
+            measured=Math.Max(measured,line.Text.WidthIncludingTrailingWhitespace);
+            double y=LineGutter.Top+i*LineGutter.Pitch-VerticalOffset;
+            dc.PushTransform(new TranslateTransform(x,y+(LineGutter.Pitch-line.Text.Height)*.5));
+            if(line.Change!=null)dc.DrawGeometry(gutter.IsFinal?PlusBg:MinusBg,null,line.Change);
+            DrawSelection(dc,i,line.Text);
+            dc.DrawText(line.Text,new Point());
+            dc.Pop();
+        }
+        // Tab stops and fallback fonts can exceed the cheap initial estimate.
+        if(measured>widest){
+            widest=measured;
+            Dispatcher.BeginInvoke(new Action(UpdateRange));
+        }
     }
 }
 }

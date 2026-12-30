@@ -130,7 +130,7 @@ sealed partial class MissionMerge {
                 if(!IsMi(include)||!include.StartsWith("map/",StringComparison.Ordinal)||Target(include)||
                     !layer.ContainsKey(include)||Imports(stock).Any(i=>i.Include==include))break;
                 if(!names.Add(include))return null;
-                clauses.Append("    {mission \"").Append(key).Append("\" {include \"/").Append(include).Append("\"}}\n");
+                clauses.Append("{mission {include \"/").Append(include).Append("\"}}\n");
             }
             return names.Count>0&&Body(mod,names)==stock.Text?clauses.ToString():null;
         }catch(Exception ex)when(Comparable(ex)){return null;}
@@ -156,46 +156,60 @@ sealed partial class MissionMerge {
     }
 
     readonly Review review;
+    readonly Core engine;
     readonly PackageSession packages;
     readonly StockIndex stock;
     readonly CancellationToken cancel;
     readonly Dictionary<string,List<(int layer,string include)>> requests=new Dictionary<string,List<(int,string)>>();
     long outputBytes,inputBytes;
-    MissionMerge(Review r,PackageSession session,StockIndex index,CancellationToken token){
-        review=r;packages=session;stock=index;cancel=token;
+    MissionMerge(Review r,PackageSession session,StockIndex index,Core core,CancellationToken token){
+        review=r;packages=session;stock=index;engine=core;cancel=token;
     }
-    static bool Match(string[] pattern,string key){
-        var path=key.Split('/');
-        int gap=Array.IndexOf(pattern,"**");
-        int skip=path.Length-pattern.Length;
-        if(gap<0?skip!=0:skip< -1)return false;
-        for(int i=0;i<pattern.Length;i++){
-            var part=pattern[i];
-            if(part=="**")continue;
-            var value=path[i+(gap>=0&&i>gap?skip:0)];
-            if(part=="*"||part==value||part=="*.mi"&&IsMi(value))continue;
-            return false;
+    Predicate<string> Selector(int layer,string pattern)=>
+        PathPattern.Compile(pattern,review.Mods[layer].Id+" "+review.ExtensionSource(layer,pattern)+": ",true);
+    // A loose extension fragment is private until an active mission requests it.
+    // The output is shared across maps and must never overwrite an unrelated file.
+    void StageFragment(int layer,string key,Resource file){
+        if(review.Paths.TryGetValue(key,out var entry)){
+            if(entry.Providers.Count==0&&entry.Extensions.Contains(layer))return;
+            throw new InvalidDataException("Mission fragment path already provided: "+key);
         }
-        return true;
+        if(stock.Contains(key)||stock.Ambiguous(key))throw new InvalidDataException("Mission fragment conflicts with stock: "+key);
+        byte[] data;
+        try{data=engine.ExpandExtension(layer,Read(file));}
+        catch(Exception ex)when(Comparable(ex)){throw new InvalidDataException(review.Mods[layer].Id+" / "+file.Path+": "+ex.Message,ex);}
+        CheckOutputSize(data);
+        review.Patch.Add(key,data);
+        review.Paths.Add(key,new Entry{Key=key,Extensions=new[]{layer}});
     }
-    static bool ValidPattern(string pattern,string[] parts)=>Target(pattern.Replace('*','x'))&&
-        parts.Count(p=>p=="**")<=1&&parts.All(p=>!p.Contains("*")||p=="*"||p=="**"||p=="*.mi");
+    void CheckOutputSize(byte[] data){
+        if(data.Length>8388608||(outputBytes+=data.Length)>384L*1048576)
+            throw Failure(msg=>new IOException(msg),"任务补丁超过大小限制","Mission output size limit exceeded");
+    }
     void Request(int layer,string pattern,string include,List<string> targets){
         string mod=review.Mods[layer].Id;
-        var parts=pattern.Split('/');
-        if(!ValidPattern(pattern,parts)||
-            !IsMi(include)||!include.StartsWith("map/",StringComparison.Ordinal)||Target(include)||
-            !review.Layers[layer].ContainsKey(include))
-            throw new InvalidDataException(mod+" extensions/manifest.gem: "+T("无效任务匹配或缺少本地导入：","Invalid mission pattern or missing local include: ")+pattern+" → "+include);
+        string source=mod+" "+review.ExtensionSource(layer,pattern)+": ";
+        var matches=Selector(layer,pattern);
+        review.Layers[layer].TryGetValue("extensions/"+include,out var fragment);
+        if(!IsMi(include)||!include.StartsWith("map/",StringComparison.Ordinal)||Target(include)||
+            !Files.Safe(include)||(fragment==null&&!review.Layers[layer].ContainsKey(include)))
+            throw Failure(msg=>new InvalidDataException(msg),"无效任务匹配或缺少本地导入：","Invalid mission pattern or missing local include: ",pattern+" → "+include,prefix:source);
         bool matched=false;
         foreach(string key in targets){
-            if(!Match(parts,key))continue;
+            cancel.ThrowIfCancellationRequested();
+            if(!matches(key))continue;
             matched=true;
+            if(review.Forced.Contains(key))continue;
+            if(fragment!=null){
+                try{StageFragment(layer,include,fragment);}
+                catch(InvalidDataException ex){throw new InvalidDataException(source+ex.Message,ex);}
+                fragment=null;
+            }
             if(!requests.TryGetValue(key,out var refs))requests[key]=refs=new List<(int,string)>();
             if(!refs.Contains((layer,include)))refs.Add((layer,include));
             if(requests.Count>2048||refs.Count>64)throw new InvalidDataException("mission expansion limit");
         }
-        if(!matched)throw new InvalidDataException(mod+" extensions/manifest.gem: "+T("没有匹配的原版任务：","No matching stock missions: ")+pattern);
+        if(!matched)throw Failure(msg=>new InvalidDataException(msg),"没有匹配的原版任务：","No matching stock missions: ",pattern,prefix:source);
     }
     static bool Comparable(Exception ex)=>ex is InvalidDataException||ex is DecoderFallbackException;
     byte[] Read(Resource file){
@@ -205,7 +219,7 @@ sealed partial class MissionMerge {
     }
     string Process(Entry entry,List<(int layer,string include)> planned){
         string key=entry.Key;
-        if(!stock.Find(key,out var original))throw new InvalidDataException(T("缺少唯一的原版任务","No unique stock mission"));
+        if(!stock.Find(key,out var original))throw Failure(msg=>new InvalidDataException(msg),"缺少唯一的原版任务","No unique stock mission");
         var providers=entry.ActiveProviders.ToArray();
         bool masked=entry.Providers.Count>0&&entry.NativeCopies.Contains(entry.Last);
         if(providers.Length>64)throw new InvalidDataException("mission layer limit");
@@ -274,8 +288,8 @@ sealed partial class MissionMerge {
         foreach(string path in names)
             if(path==key||(!review.Paths.ContainsKey(path)&&!stock.Find(path,out _)))throw new InvalidDataException("missing include: "+path);
         if(planned!=null)entry.Extensions=planned.Select(p=>p.layer).Distinct().ToArray();
-        string final=AddImports(key,body,names);
         if(names.Length>0)InspectImports(key,names);
+        string final=AddImports(key,body,names);
         if(final==last&&!masked&&conflicts.Count==0)return null;
         entry.Partial=conflicts.Count>0;
         string message=!changed?T("基于当前原版任务","Based on the installed mission"):
@@ -286,20 +300,21 @@ sealed partial class MissionMerge {
         if(conflicts.Count>0)Report(entry,"body",T("任务正文有竞争修改，冲突记录采用较高优先级。","Competing mission edits; the higher-priority records were used."));
         return final==last&&!masked?null:final;
     }
-    public static void Run(string game,Review r,PackageSession session,List<(int layer,string pattern,string include)> rules,CancellationToken token){
+    public static void Run(string game,Review r,PackageSession session,Core engine,CancellationToken token){
         if(r.Native)return;
-        var work=new HashSet<string>(r.Paths.Values.Where(e=>e.Providers.Count>1&&Target(e.Key)).Select(e=>e.Key));
+        var rules=engine.Missions;
+        var work=new HashSet<string>(r.Paths.Values.Where(e=>!e.Forced&&e.Providers.Count>1&&Target(e.Key)).Select(e=>e.Key));
         if(work.Count==0&&rules.Count==0&&r.MissionFallbacks.Count==0)return;
-        var merge=new MissionMerge(r,session,StockIndex.Get(game,token),token);
+        var merge=new MissionMerge(r,session,StockIndex.Get(game,token),engine,token);
         foreach(var group in r.MissionFallbacks.GroupBy(x=>x.layer)){
             var copies=r.Layers[group.Key].Keys.Where(k=>Target(k)&&merge.stock.Contains(k)).ToArray();
             if(group.Count()>2048)throw new InvalidDataException("mission fallback rule limit");
             foreach(var op in group){
                 token.ThrowIfCancellationRequested();
-                var pattern=op.pattern.Split('/');
-                if(!ValidPattern(op.pattern,pattern))throw new InvalidDataException("prefer_extension: "+op.pattern);
+                var matches=merge.Selector(group.Key,op.pattern);
                 foreach(string k in copies){
-                    if(!Match(pattern,k))continue;
+                    token.ThrowIfCancellationRequested();
+                    if(r.Forced.Contains(k)||!matches(k))continue;
                     r.Paths[k].NativeCopies.Add(group.Key);
                     work.Add(k);
                 }
@@ -323,11 +338,14 @@ sealed partial class MissionMerge {
                 string final=merge.Process(entry,additions);
                 if(final==null)continue;
                 var data=Files.Bytes(final);
-                if(data.Length>8388608||(merge.outputBytes+=data.Length)>384L*1048576)
-                    throw new IOException(T("任务补丁超过大小限制","Mission output size limit exceeded"));
+                merge.CheckOutputSize(data);
                 r.Paths[key]=entry;r.Patch.Add(key,data);
             }catch(Exception e)when(Comparable(e)){
-                if(additions!=null||entry.NativeCopies.Count>0)throw new InvalidDataException("extensions/manifest.gem: "+key+" · "+e.Message,e);
+                if(additions!=null||entry.NativeCopies.Count>0){
+                    var owners=entry.NativeCopies.Union(additions?.Select(a=>a.layer)??Enumerable.Empty<int>());
+                    var sources=owners.Select(i=>r.Mods[i].Id+" "+r.ExtensionSource(i,key));
+                    throw new InvalidDataException(string.Join(", ",sources)+": "+key+" · "+e.Message,e);
+                }
                 entry.Fallback=true;r.Fallback++;
                 entry.MissionNote=T("无安全合并方式，保留最后一份任务：","Cannot merge reliably. Keeping the last mission: ")+e.Message;
                 merge.Report(entry,"fallback",entry.MissionNote);

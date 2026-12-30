@@ -94,40 +94,46 @@ struct Generator {
         }
         flush(nullptr);
     }
-    string run(SV original,SV mod){
+    string run(SV original,SV mod,bool linked){
         auto base=sdl::parse(original,budget);
         auto desired=sdl::parse(mod,budget);
         if(base==desired)return {};
         compare(base,desired,"");
         if(edits.empty())throw GEM_UNSUPPORTED;
-        string result="    {patch \"/"+key+"\"\n";
+        string result=linked?"{patch\n":"    {patch \"/"+key+"\"\n";
         string current(original);
         budget=4000000;
         for(auto& op:edits){
             delta::apply(current,key,op,budget);
-            sdl::append(result,"        {"+op.kind+" \""+op.selector+"\"");
+            sdl::append(result,(linked?"    {":"        {")+op.kind+" \""+op.selector+"\"");
             if(!op.where.empty())sdl::append(result," "+op.where);
             if(!op.anchor.empty())sdl::append(result," \""+op.anchor+"\"");
             if(!op.payload.empty())sdl::append(result," "+op.payload);
             sdl::append(result,"}\n");
         }
         if(!(sdl::parse(current,budget)==desired))throw GEM_UNSUPPORTED;
-        sdl::append(result,"    }\n");
+        sdl::append(result,linked?"}\n":"    }\n");
         return result;
     }
 };
 }
-int gem_export_patch(const char* path,GemBytes original,GemBytes mod,char* out,uint32_t capacity){
+static int exportPatch(const char* path,GemBytes original,GemBytes mod,char* out,uint32_t capacity,bool linked){
     if(!path||!out||!capacity)return GEM_INVALID;
     try{
         exporter::Generator g;
         g.key=delta::target("/"+string(path));
-        string result=g.run(text(original),text(mod));
+        string result=g.run(text(original),text(mod),linked);
         if(result.empty())return GEM_PASS;
         if(result.size()>capacity)return GEM_UNSUPPORTED;
         std::copy(result.begin(),result.end(),out);
         return static_cast<int>(result.size());
     }catch(...){return GEM_UNSUPPORTED;}
+}
+int gem_export_patch(const char* path,GemBytes original,GemBytes mod,char* out,uint32_t capacity){
+    return exportPatch(path,original,mod,out,capacity,false);
+}
+int gem_export_rule(const char* path,GemBytes original,GemBytes mod,char* out,uint32_t capacity){
+    return exportPatch(path,original,mod,out,capacity,true);
 }
 int gem_compare_script(GemBytes a,GemBytes b){
     try{

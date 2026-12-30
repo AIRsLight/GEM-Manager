@@ -14,9 +14,11 @@ static class Compatibility {
         var warnings=new List<Finding>(review.MissionFindings);
         foreach(var e in review.Paths.Values.Where(e=>e.MacroNotes!=null)){
             cancel.ThrowIfCancellationRequested();
-            warnings.Add(new Finding{Level=Severity.Warning,Group=T("宏冲突","Macro conflict"),Path=e.Key,Origin=e.Key,
+            var finding=new Finding{Level=Severity.Warning,Group=T("宏冲突","Macro conflict"),Path=e.Key,Origin=e.Key,
                 RelatedMods=e.AllSources.Select(i=>review.Mods[i].Id).ToArray(),Owner=review.Chain(e),
-                Message=T("按优先级取舍：","Resolved by priority: ")+e.MacroNotes.Replace("\n"," · ")});
+                Message=T("按优先级取舍：","Resolved by priority: ")+e.MacroNotes.Replace("\n"," · ")};
+            MacroLocations.Link(finding,review,e,cancel);
+            warnings.Add(finding);
         }
         if(!review.Paths.Keys.Any(PanelSlots.IsPanel))return warnings;
         try{
@@ -212,13 +214,20 @@ sealed class PanelSlots {
             var finding=new Finding{
                 Level=Severity.Warning,Group=T("按钮占位","Button slot"),Owner=where,
                 RelatedMods=mods.Select(m=>m.Id).ToArray(),Path=target.Path,Line=target.Line,Origin=key,
-                Message=order+"\n"+T("涉及：","Involved: ")+string.Join(" · ",mods.Select(m=>m.Name))+"\n"+
-                    T("显示条件可能重叠。按面板顺序列出，实际可用性取决于单位、物品和动作条件。",
-                      "May overlap. Listed in panel order; availability depends on the unit, items and action conditions.")
+                Message=T("按钮优先级（高 → 低）：","Button priority (high → low): ")+order+
+                    "\n"+T("涉及：","Involved: ")+string.Join(" · ",mods.Select(m=>m.Name))
             };
-            if(review.Patch.TryGetValue(target.Path,out var bytes))finding.Patch=bytes;
-            else if(review.Paths.TryGetValue(target.Path,out var entry))finding.Source=review.Layers[entry.Last][target.Path];
-            else if(stock.Find(target.Path,out var source))finding.Source=source;
+            foreach(var button in rows.OrderByDescending(b=>b==target)){
+                var site=new FindingSite{Name=button.Id,Path=button.Path,Line=button.Line};
+                if(review.Patch.TryGetValue(button.Path,out var bytes)){
+                    site.Patch=bytes;site.Owner=T("合并补丁","Merge patch");
+                }else if(review.Paths.TryGetValue(button.Path,out var entry)){
+                    site.Source=review.Layers[entry.Last][button.Path];site.Owner=review.Mods[entry.Last].Name;
+                }else if(stock.Find(button.Path,out var source)){
+                    site.Source=source;site.Owner=T("原版","Base game");
+                }
+                finding.Link(site);
+            }
             warnings.Add(finding);
         }
         return warnings;

@@ -16,17 +16,17 @@ sealed class ScriptDiff {
     public readonly List<int> Changes=new List<int>();
     public int Removed,Added;
 
-    // WPF renders large comparisons in pages. Guard against newline-only inputs
+    // Guard the alignment data against newline-only inputs
     // with millions of rows, independently of how far apart the edits are.
     const int MaxRows=250000;
     static string[] Lines(byte[] bytes){
         string text=Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
-        if(text.IndexOf('\0')>=0)throw new InvalidOperationException(T("不是文本文件","Not a text file"));
+        if(text.IndexOf('\0')>=0)throw Failure(msg=>new InvalidOperationException(msg),"不是文本文件","Not a text file");
         if(text.Length==0)return Array.Empty<string>();
         text=text.Replace("\r\n","\n").Replace('\r','\n');
         int count=1;
         foreach(char c in text)if(c=='\n'&&++count>MaxRows)
-            throw new InvalidOperationException(T("单侧超过 25 万行，请分别查看原文。","Over 250,000 lines on one side. View each file separately."));
+            throw Failure(msg=>new InvalidOperationException(msg),"单侧超过 25 万行，请分别查看原文。","Over 250,000 lines on one side. View each file separately.");
         return text.Split('\n');
     }
 

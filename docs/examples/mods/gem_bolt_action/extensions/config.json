@@ -1,0 +1,10 @@
+{
+  "options": [
+    {
+      "id": "range", "type": "slider", "min": 100, "max": 160, "step": 5, "default": 130,
+      "label": "栓动步枪射程", "labelEn": "Bolt-action range",
+      "description": "仅替换仍为 120 120 的原版射程。",
+      "descriptionEn": "Only change the range if both values are still 120."
+    }
+  ]
+}

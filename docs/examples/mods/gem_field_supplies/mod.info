@@ -1,0 +1,6 @@
+{mod
+    {name "GEM 03 - 步兵补给箱 / Infantry Supplies"}
+    {desc "调整步兵补给箱的补给量，可选增放医疗包。Requires GEM Manager 17.13+ with merging enabled. Scales supply and optionally adds a medkit."}
+    {minGameVersion "1.069"}
+    {maxGameVersion "any"}
+}

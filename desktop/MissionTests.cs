@@ -58,10 +58,59 @@ static class MissionTests {
         const string rule="{mission \"map/single/**/0.mi\" {include \"/map/mymenu/show.mi\"}}";
         Put(manifest,"{extension "+rule+" "+rule+"}");
         Put("mods/c/resource/map/mymenu/show.mi","{Helpers {event \"add\"}}");
+        // Pure extension: a shared payload plus a relative child, both using the owner's settings.
+        const string ext="mods/hook/extensions/",start="map/test_hook/start.mi",child="map/test_hook/child.mi";
+        var include=rule.Replace("map/mymenu/show.mi",start);
+        Put("mods/hook/mod.info","{mod {name \"Test hook\"}}");
+        Put(ext+"manifest.gem","{extension "+include+" "+include+"}");
+        Put(ext+"config.json","""{"options":[{"id":"tag","type":"text","default":"ready"}]}""");
+        Put(ext+start,"{Helpers {event $config.tag}}\n(include \"child.mi\")");
+        Put(ext+child,"{Helpers {event $config.tag}}");
+        Put(ext+"map/test_hook/unused.mi","{broken $config.missing");
+        Review Hook(bool enabled=true)=>Review.Run(folder,new[]{Files.Catalog(folder)["local/hook"]},enabled);
+        var compiled=Hook();
+        Check(compiled.Patch.Count==4&&compiled.Paths[start].NewInPatch&&compiled.Paths[child].Extensions.Single()==0&&
+            Files.Utf.GetString(compiled.Patch[start]).StartsWith("{Helpers {event \"ready\"}}")&&
+            Files.Utf.GetString(compiled.Patch[child])=="{Helpers {event \"ready\"}}"&&
+            Files.Utf.GetString(compiled.Patch[key]).Split(new[]{start},StringSplitOptions.None).Length==2,
+            "compile only referenced fragments before mission import");
+        var inactive=Hook(false);
+        Check(inactive.Patch.Count==0&&inactive.Paths.Count==0,"native mode must not expose extension fragments");
+        var staged=compiled.Install(folder).Substring(6);
+        Check(File.ReadAllBytes(Path.Combine(folder,"mods",staged,"resource",child)).SequenceEqual(compiled.Patch[child]),"installed compiled child");
+        void RejectHook(string reason){
+            try{Hook();throw new Exception("invalid mission fragment accepted");}
+            catch(InvalidDataException ex){Check(ex.Message.Contains(reason),ex.Message);}
+        }
+        Put(ext+child,"{Helpers {event $config.missing}}");
+        RejectHook("unknown config option");
+        Put(ext+child,"(include \"start.mi\")");
+        RejectHook("recursive include");
+        Put(ext+child,"{mission {Fog 0}}");
+        RejectHook("expected a mission fragment");
+        Put(ext+child,"{Helpers {event $config.tag}}");
+        Put("mods/hook/resource/"+child,"{Helpers {event \"native\"}}");
+        RejectHook("already provided");
+        Put(ext+"manifest.gem","{extension {when {mod \"local/absent\"} "+include+"}}");
+        Check(Hook().Patch.Count==0,"inactive extension must not ship fragments");
+        Log("Compiled .mi fragments: settings, nested imports, deduplication, installation, conflicts, invalid input and native mode OK");
         var campaign=Review.Run(game,new[]{Files.Catalog(folder)["local/c"]},true);
         Check(campaign.Patch.Count>0&&campaign.Patch.All(p=>p.Key.StartsWith("map/single/")&&p.Key.EndsWith("/0.mi")&&
             Files.Utf.GetString(p.Value).Contains("/map/mymenu/show.mi")),"installed campaign pattern");
         Log("Installed single-player mission expansion: "+campaign.Patch.Count);
+        const string glob="map/**/*.mi",single="map/single/**/0.mi";
+        const string regex=@"regex:map/(single|multi)/(?:[^/]+/)*[^/]+\.mi";
+        string Rule(string pattern)=>rule.Replace(single,pattern);
+        Put(manifest,"{extension "+Rule(glob)+"}");
+        var all=Review.Run(game,new[]{Files.Catalog(folder)["local/c"]},true);
+        var installed=all.Stock.Resources().Select(p=>p.Key).Where(MissionMerge.Target).ToArray();
+        Check(all.Patch.Count==installed.Length&&installed.All(k=>all.Patch.ContainsKey(k)),"all installed missions");
+        foreach(var file in all.Patch){
+            var text=Files.Utf.GetString(file.Value);
+            Check(text.Contains("show.mi")&&text.IndexOf("show.mi")==text.LastIndexOf("show.mi"),"duplicate import: "+file.Key);
+        }
+        Log($"Installed all missions: {all.Patch.Count}, single: {all.Patch.Keys.Count(k=>k.StartsWith("map/single/"))}, multi: {all.Patch.Keys.Count(k=>k.StartsWith("map/multi/"))}");
+        Put(manifest,"{extension "+rule+" "+rule+"}");
         Review Run(bool enabled=true){
             var local=Files.Catalog(folder);
             return Review.Run(folder,new[]{local["local/a"],local["local/b"],local["local/c"]},enabled);
@@ -73,15 +122,39 @@ static class MissionTests {
         Check(preview.IndexOf("show.mi")==preview.LastIndexOf("show.mi")&&preview.Contains("show.mi"),"include deduplication");
         Check(!r.Paths[key].Partial&&r.MissionFindings.Count==0,"unexpected partial");
         Check(Run(false).Patch.Count==0,"native ignores mission rules");
+        void Expect(string pattern,params string[] expected){
+            Put(manifest,"{extension "+Rule(pattern)+"}");
+            var scan=Review.Run(folder,new[]{Files.Catalog(folder)["local/c"]},true);
+            Check(scan.Patch.Count==expected.Length&&expected.All(scan.Patch.ContainsKey),"mission selector: "+pattern);
+        }
+        const string other="map/multi/test/campaign_test.mi",one="map/single/test/stage/1.mi";
+        Put("resource/"+other,sample);
+        Put("resource/map/single/test/stage/2.inc","not a mission");
+        Put("resource/map/other/outside.mi",sample);
+        Put("mods/c/resource/map/single/custom/0.mi",sample);
+        Expect(glob,key,"map/single/0.mi",one,"map/multi/test/0.mi",other);
+        Expect(regex,key,"map/single/0.mi",one,"map/multi/test/0.mi",other);
+        Expect("map/*/**/0.mi",key,"map/single/0.mi","map/multi/test/0.mi");
+        Expect("map/MULTI/*/campaign_*.mi",other);
+        Expect("map/single/t?st/*/?.mi",key,one);
+        Expect(@"regex:map/single/\D+/stage/[01]\.mi",key,one);
+        Expect(@"regex:map/single/0\.mi|map/multi/test/campaign_test\.mi","map/single/0.mi",other);
+        Put(manifest,"{extension "+Rule(glob)+" "+Rule(regex)+" "+rule+"}");
+        Check(Files.Utf.GetString(Run().Patch[key])==preview,"overlapping glob and regex must not duplicate the include");
+        Put(manifest,"{extension "+rule+"}");
         Put("mods/dual/mod.info","{mod {name \"dual\"}}");
         Put("mods/dual/resource/"+key,"{mission (include \"/map/mymenu/show.mi\") {old 1}}");
         Put("mods/dual/resource/map/mymenu/show.mi","{Helpers {event \"add\"}}");
         Put("mods/dual/extensions/manifest.gem","{extension {prefer_extension} "+rule+"}");
         var options=Files.Catalog(folder);
         var preferred=Review.Run(folder,new[]{options["local/a"],options["local/b"],options["local/dual"]},true);
+        var forced=Review.Run(folder,preferred.Mods,true,overrides:new[]{key});
+        Check(forced.Paths[key].Forced&&forced.Paths[key].NativeCopies.Count==0&&!forced.Patch.ContainsKey(key)&&
+            forced.Patch.ContainsKey("map/single/0.mi")&&Files.Utf.GetString(forced.Final(forced.Paths[key])).Contains("{old 1}"),
+            "forced mission keeps last native copy without suppressing other pattern matches");
         Check(preferred.Paths[key].NativeCopies.SetEquals(new[]{2})&&Files.Utf.GetString(preferred.Patch[key])==preview,
             "native mission compatibility copy affected merged mission");
-        Put("mods/dual/extensions/manifest.gem","{extension {prefer_extension} {when {mod \"local/missing\"} "+rule+"}}");
+        Put("mods/dual/extensions/manifest.gem","{extension {prefer_extension} {when {mod \"local/missing\"} "+Rule(regex)+"}}");
         var disabled=Review.Run(folder,new[]{Files.Catalog(folder)["local/dual"]},true);
         Check(Files.Utf.GetString(disabled.Patch[key])==sample,"native mission leaked past inactive condition");
         string name=r.Install(folder).Substring(6);
@@ -93,7 +166,8 @@ static class MissionTests {
         Put("mods/c/resource/map/mymenu/cycle.mi","(include \"show.mi\")");
         try{Run();throw new Exception("accepted cyclic menu");}catch(InvalidDataException ex){Check(ex.Message.Contains("recursive include"),ex.Message);}
         Put("mods/c/resource/map/mymenu/show.mi","{Helpers {event \"add\"}}");
-        foreach(var bad in new[]{rule.Replace("show.mi","missing.mi"),rule.Replace("**","../escape"),rule.Replace("0.mi","missing.mi")}){
+        foreach(var bad in new[]{rule.Replace("show.mi","missing.mi"),rule.Replace("**","../escape"),rule.Replace("0.mi","missing.mi"),
+            Rule("map/**/**/0.mi"),Rule("map/single/**x/0.mi"),Rule("regex:("),Rule(@"regex:0\.mi"),Rule("regex:map/other/.*")}){
             Put(manifest,"{extension "+bad+"}");
             try{Run();throw new Exception("accepted invalid mission rule");}catch(InvalidDataException){}
         }

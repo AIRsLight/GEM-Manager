@@ -1,0 +1,3 @@
+{patch
+    {append "visions" {"airs_freya_scan" {uncover 25} {h_fov 60} {v_fov 170} ("spotting" r(4.0))}}
+}

@@ -4,6 +4,13 @@ using System.Linq;
 using static GEM.Texts;
 namespace GEM {
 enum Severity { Error, Warning, Hint, Ok }
+sealed class FindingSite {
+    public string Name,Owner,Path;
+    public int Line;
+    public Resource Source;
+    public byte[] Patch;
+    public override string ToString()=>Name+"  ·  "+Owner+"  ·  "+Path+":"+Line;
+}
 class Finding {
     public string Tone=>new[]{View.Red,View.Yellow,View.Blue,View.Green}[(int)Level];
     public Severity Level;
@@ -14,6 +21,15 @@ class Finding {
     public Resource Source;
     public byte[] Patch;
     public bool HasSource=>Source!=null||Patch!=null;
+    public List<FindingSite> Sites;
+    public void Link(FindingSite site){
+        if(site.Line<=0||site.Source==null&&site.Patch==null)return;
+        if(Sites==null){
+            Sites=new List<FindingSite>();
+            Path=site.Path;Line=site.Line;Source=site.Source;Patch=site.Patch;
+        }
+        Sites.Add(site);
+    }
     public string Title=>Label+" · "+Group+" · "+Owner;
     public string Preview=>Short==null&&RelatedMods==null?Location:Message;
     public string Detail=>RelatedMods!=null?Location:Short==null?Message:"mod.info · "+Short;

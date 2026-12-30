@@ -12,12 +12,11 @@ namespace GEM {
 static class Program {
     [STAThread] static int Main(string[] args){
         var app=new Application();
-        bool test=args.Length==2&&(args[0]=="--self-test"||args[0]=="--audit-test"||args[0]=="--perf-test"||args[0]=="--mission-test"||args[0]=="--export-test"||args[0]=="--diff-test");
+        bool test=args.Length==2&&(args[0]=="--self-test"||args[0]=="--audit-test"||args[0]=="--perf-test"||args[0]=="--mission-test"||args[0]=="--export-test"||args[0]=="--diff-test"||args[0]=="--shell-test"||args[0]=="--settings-test");
         try{
-            var pref=View.Pref("language");
-            English=pref==null?CultureInfo.CurrentUICulture.TwoLetterISOLanguageName!="zh":pref=="en";
-            if(test)English=false;
-            var manager=new GEM.Main();
+            var pref=test?"zh":View.Pref("language");
+            English=UseEnglish(pref,CultureInfo.CurrentUICulture);
+            var manager=new GEM.Main(pref,test?null:value=>View.Remember("language",value));
             void OnFirstFrame(Action action){
                 void Rendered(object sender,EventArgs e){
                     manager.Win.ContentRendered-=Rendered;
@@ -28,12 +27,16 @@ static class Program {
             if(test){
                 string folder=args[1];
                 if(!Directory.Exists(folder)||Directory.EnumerateFileSystemEntries(folder).Any())return 3;
+                ModSettings.SettingsRoot=Path.Combine(folder,"test-settings");
                 manager.Win.ShowInTaskbar=false;manager.Win.ShowActivated=false;
                 manager.Win.WindowStartupLocation=WindowStartupLocation.Manual;manager.Win.Left=-16000;manager.Win.Top=-16000;
                 manager.Win.Width=1340;manager.Win.Height=780;
                 OnFirstFrame(async()=>{
                     try{
                         if(args[0]=="--perf-test")await Task.Run(()=>Benchmark.Run(folder));
+                        else if(args[0]=="--settings-test")await manager.SettingsTests(folder,
+                            line=>File.AppendAllText(Path.Combine(folder,"test.log"),line+"\n"),(ok,note)=>{if(!ok)throw new InvalidOperationException(note);});
+                        else if(args[0]=="--shell-test")await manager.ShellTests(folder);
                         else if(args[0]=="--diff-test")await manager.DiffTests(folder);
                         else if(args[0]=="--export-test")await Task.Run(()=>ExportTests.Run(folder));
                         else if(args[0]=="--mission-test")await Task.Run(()=>MissionTests.Run(folder));
@@ -47,13 +50,13 @@ static class Program {
             return app.Run(manager.Win);
         }catch(Exception e){
             if(test)Console.Error.WriteLine(e.ToString());
-            else MessageBox.Show(e.Message,"GEM Manager");
+            else GEM.Main.StartupError(e.Message);
             return 2;
         }
     }
 }
 partial class Main {
-    public void ResetTest(){saved=ids.ToList();CancelDrag();}
+    public void ResetTest(){saved=ids.ToList();savedOverrides=new System.Collections.Generic.HashSet<string>(overrides);CancelDrag();}
     public async Task AuditTest(string folder){
         game=Files.Discover();
         mods=await Task.Run(()=>Files.Catalog(game));
@@ -93,6 +96,39 @@ partial class Main {
         var collision=scope.Items.Single(f=>f.Group=="宏重名");
         Check(collision.Path.EndsWith("right.inc")&&collision.Line==1&&collision.Message.Contains("left.inc:1")&&
             collision.Message.Contains("sample")&&collision.HasSource,"macro include scopes");
+        Check(collision.Sites?.Count==2&&collision.Sites[1].Path.EndsWith("left.inc")&&collision.Sites[1].Line==1,"duplicate macro both sites");
+        void TestSites(Finding issue,string file,bool selected){
+            int stage=0,turns=0;
+            string error=null;
+            var tick=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
+            tick.Tick+=(s,e)=>{
+                var window=Win.OwnedWindows.Cast<Window>().FirstOrDefault();
+                if(window==null)return;
+                try{
+                    if(++turns>60)throw new InvalidOperationException("location timeout");
+                    var view=View.Child<ScriptView>(window);
+                    var combo=View.Child<ComboBox>(window);
+                    if(view==null||view.MarkedLine==0)return;
+                    var site=issue.Sites[stage==1?1:0];
+                    Check(combo?.SelectedItem==site&&view.MarkedLine==site.Line&&view.SourceEditor.FirstVisible<site.Line,"wrong definition selected");
+                    var code=view.SourceEditor.Code(site.Line-1);
+                    Check(code.Contains(file=="macro"?"speed":site.Name),"definition line: "+code+" · "+site);
+                    var panel=(DockPanel)window.Content;
+                    if(stage==0){
+                        var bmp=new RenderTargetBitmap((int)window.ActualWidth,(int)window.ActualHeight,96,96,PixelFormats.Pbgra32);
+                        bmp.Render(panel);var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
+                        using var image=File.Create(Path.Combine(folder,file+"-sites.png"));enc.Save(image);
+                    }
+                    if(stage==2){stage++;tick.Stop();window.Close();return;}
+                    var name=stage++==0?"NextSite":"PreviousSite";
+                    panel.Children.OfType<DockPanel>().First().Children.OfType<Button>().Single(b=>b.Name==name)
+                        .RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                }catch(Exception ex){error=ex.ToString();tick.Stop();window.Close();}
+            };
+            tick.Start();if(selected)OpenFinding();else OpenSites(issue);tick.Stop();
+            Check(stage==3&&error==null,file+" navigation: "+error);
+            Log(file+" definition navigation OK: "+issue.Sites.Count);
+        }
         string[] pair={"workshop/2981349449","workshop/3628274513"};
         var fixture=Path.Combine(folder,"fixture");
         var local=Path.Combine(fixture,"mods","a");
@@ -131,7 +167,7 @@ partial class Main {
             var window=Win.OwnedWindows.Cast<Window>().FirstOrDefault();
             if(window==null)return;
             var view=View.Child<ScriptView>(window);
-            if(view!=null)viewed=new System.Windows.Documents.TextRange(view.Document.ContentStart,view.Document.ContentEnd).Text.Contains("{broken");
+            if(view!=null){view.SourceEditor.SelectAll();viewed=view.SourceEditor.SelectedText().Contains("{broken");}
             if(viewed||++ticks>50){timer.Stop();window.Close();}
         };
         timer.Start();OpenFinding();timer.Stop();Check(viewed,"source preview");
@@ -145,23 +181,9 @@ partial class Main {
         Check(conflict.Message.Contains("medic")&&conflict.Message.Contains("speed")&&
             conflict.RelatedMods.SequenceEqual(pair),"field-level macro diagnostics");
         Findings.SelectedItem=conflict;
-        Check(B("Details").IsEnabled&&B("Details").Content.ToString()=="查看脚本","open macro conflict");
-        var macroTimer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(100)};
-        bool inspectedConflict=false;
-        macroTimer.Tick+=(s,e)=>{
-            var window=Win.OwnedWindows.Cast<Window>().FirstOrDefault();
-            if(window==null)return;
-            if(!((DockPanel)window.Content).Children.OfType<DockPanel>().First().Children.OfType<ComboBox>().First().IsEnabled&&++ticks<80)return;
-            macroTimer.Stop();
-            try{
-                var panel=(DockPanel)window.Content;
-                panel.Children.OfType<DockPanel>().First().Children.OfType<ComboBox>().First().SelectedIndex=3;
-                var code=panel.Children.OfType<ScriptView>().First();
-                var text=new System.Windows.Documents.TextRange(code.Document.ContentStart,code.Document.ContentEnd).Text;
-                inspectedConflict=text.Contains("宏冲突")&&text.Contains("medic")&&text.Contains("speed");
-            }finally{window.Close();}
-        };
-        macroTimer.Start();OpenFinding();macroTimer.Stop();Check(inspectedConflict,"macro conflict log");
+        Check(B("Details").IsEnabled&&B("Details").Content.ToString().StartsWith("跳转到定义")&&conflict.Sites.Count>=2,"open macro conflict");
+        TestSites(conflict,"macro",true);
+        TestSites(collision,"duplicate",false);
         order.SelectedIndex=0;
         C("Kind").SelectedIndex=6;
         Check(Findings.Items.Count==1,"dependency filter");
@@ -187,6 +209,10 @@ partial class Main {
         Check(Findings.Items.Contains(risk),"normal warning filter");
         Findings.SelectedItem=risk;Findings.ScrollIntoView(risk);
         Snapshot(Path.Combine(folder,"slots.png"));
+        Check(risk.Sites.Count>=2&&risk.Message.Split('\n').Length==2&&
+            risk.Message.StartsWith("按钮优先级（高 → 低）：naval_45mm_21k_fortification → airs_freya_radar → fin_bunker"),
+            "button warning shows priority from high to low, then mods");
+        TestSites(risk,"buttons",true);
         X("Query").Clear();C("Kind").SelectedIndex=0;
         ruleFindings.Clear();
         var samples=new[]{28,137,222}.SelectMany((n,i)=>Enumerable.Range(0,n).Select(j=>new Finding{
@@ -334,16 +360,20 @@ partial class Main {
                     if(window==null)return;
                     try{
                         var panel=(DockPanel)window.Content;
-                        var mode=panel.Children.OfType<DockPanel>().First().Children.OfType<ComboBox>().First();
-                        if(!mode.IsEnabled&&++retries<80)return;
+                        var mode=panel.Children.OfType<DockPanel>().First().Children.OfType<Grid>().Single().Children.OfType<ComboBox>().Single();
                         var code=panel.Children.OfType<ScriptView>().First();
+                        if(step==0&&mode.SelectedIndex<0){
+                            var stock=mode.Items.Cast<ScriptSource>().FirstOrDefault(x=>x.Number=="◆"||x.Number=="∅");
+                            if(stock==null&&++retries<80)return;
+                            Check(stock!=null,"stock loaded");
+                            mode.SelectedItem=stock;retries=0;return;
+                        }
+                        if(step==0&&code.Diff==null&&++retries<80)return;
                         window.UpdateLayout();
-                        var para=(System.Windows.Documents.Paragraph)code.Document.Blocks.FirstBlock;
-                        Check(para.Inlines.OfType<System.Windows.Documents.Run>().Select(r=>r.Foreground).Distinct().Count()>=2,"highlight "+step);
+                        Check(code.SourceEditor.Highlighted,"highlight "+step);
                         if(step==0){
                             Check(code.Diff!=null&&code.FinalEditor.IsVisible&&code.Diff.Changes.Count>1,"split diff");
                             var a=code.SourceEditor;var b=code.FinalEditor;
-                            // The text formatter paginates long scripts asynchronously. Wait for both viewports.
                             double destination=scrollStage==1?Math.Min((code.Diff.Changes.Last()-4)*LineGutter.Pitch,a.ExtentHeight-a.ViewportHeight):
                                 scrollStage==2?240:scrollStage==3?600:0;
                             bool aligned=Math.Abs(a.VerticalOffset-b.VerticalOffset)<.1&&Math.Abs(a.VerticalOffset-destination)<.1;
@@ -351,7 +381,7 @@ partial class Main {
                             Check(aligned,$"linked scroll stage {scrollStage}: {a.VerticalOffset} / {b.VerticalOffset}, expected {destination}");
                             retries=0;
                             if(scrollStage==2){scrollStage++;b.ScrollToVerticalOffset(600);return;}
-                            if(scrollStage==3){mode.SelectedIndex=++step;return;}
+                            if(scrollStage==3){step++;mode.SelectedIndex=-1;return;}
                         }
                         var bmp=new RenderTargetBitmap((int)window.ActualWidth,(int)window.ActualHeight,96,96,PixelFormats.Pbgra32);
                         bmp.Render(panel);var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
@@ -361,24 +391,27 @@ partial class Main {
                             else code.SourceEditor.ScrollToVerticalOffset(240);
                             return;
                         }
-                        if(++step<3){mode.SelectedIndex=step;return;}
+                        Check(code.Diff==null&&!code.FinalEditor.IsVisible,"full width restored");
+                        step++;
                     }catch(Exception ex){error=ex;}
                     timer.Stop();window.Close();
                 };
                 timer.Start();ScriptDialog(Win,result,entry);timer.Stop();
                 if(error!=null)throw error;
-                Check(step==3,"script modes");
+                Check(step==2,"script modes");
             }
             ids=keys.ToList();
         }
         await TestComparisons(folder,Check,Log);
-        English=true;Translate();X("Find").Clear();Changed();
+        English=true;language="en";Translate();X("Find").Clear();Changed();
         for(int i=0;i<300&&result==null;i++)await Task.Delay(100);
         Check(result!=null&&result.Patch.Count==5,"English");
         await Task.Delay(80);Snapshot(Path.Combine(folder,"english.png"));
         Win.Width=Win.MinWidth;Win.Height=Win.MinHeight;
         await Task.Delay(100);Snapshot(Path.Combine(folder,"compact.png"));
         await ExtensionTests(folder,Log,Check);
+        await OverrideTests(folder,Log,Check);
+        await SettingsTests(folder,Log,Check);
         await ApplyTests(folder,Log,Check);
         Log("OK");saved=ids.ToList();
     }
@@ -406,7 +439,7 @@ partial class Main {
         File.WriteAllText(profile,"{options {mods}}");
         config=Profile.Open(profile);mods=Files.Catalog(game);
         RestoreOrder();
-        English=false;Translate();K("Merge").IsChecked=true;
+        English=false;language="zh";Translate();K("Merge").IsChecked=true;
         Win.Width=1340;Win.Height=780;X("Find").Clear();
         ids=new[]{"local/sample","local/extra"}.ToList();
         async Task WaitReview(){
@@ -433,6 +466,20 @@ partial class Main {
                 Click("ApplyCancel");
             }else check(!busy&&!Get<Grid>("ApplyLayer").IsVisible,"apply completed "+L("Status").Text);
         }
+        const string testPath="set/test.inc";
+        var target=result.Paths[testPath];
+        check(CanSetRule(target)&&!CanSetRule(result.Paths["set/test_extra.inc"]),"native providers only");
+        SetRule(target,true,null);await WaitReview();
+        check(DraftDirty&&result.Patch.Count==2&&result.Paths[testPath].Forced&&result.Final(result.Paths[testPath]).SequenceEqual(Files.Bytes("{example {price 1}}")),
+              "force override skips manifest patch");
+        await ApplyNow();
+        check(!File.Exists(Path.Combine(root,appliedPatch.Substring(6),"resource",testPath))&&!DraftDirty,"forced path absent from actual patch");
+        config=Profile.Open(profile);mods=Files.Catalog(game);RestoreOrder();Changed();await WaitReview();
+        check(result.Paths[testPath].Forced&&result.Patch.Count==2&&!DraftDirty,"restore applied file rules");
+        SetRule(result.Paths[testPath],false,null);
+        await WaitRemoval();await WaitReview();
+        check(appliedPatch==null&&result.Patch.Count==3&&DraftDirty,"return to automatic invalidates installed patch");
+        log("File policy: installation, reload and automatic removal OK");
         File.AppendAllText(profile,"\n");
         await ApplyNow(true);
         check(appliedPatch==null&&!busy&&Get<Grid>("Workspace").IsHitTestVisible,"failed apply restores workspace");
@@ -440,7 +487,10 @@ partial class Main {
         await ApplyNow();
         string patch="local/"+result.PatchName;
         check(appliedPatch==patch&&config.Order.SequenceEqual(ids.Concat(new[]{patch}))&&PatchItem()?.Id==patch,"patch listed after apply");
+        check(B("Apply").Content.Equals("卸载补丁")&&B("Apply").IsEnabled,"apply became uninstall");
         check(PatchItem().Number=="03"&&order.Items.Count==3&&!ids.Contains(patch),"output row, not an input");
+        check(PrepareModMenu(order,PatchItem())&&((MenuItem)order.ContextMenu.Items[0]).IsEnabled&&
+            !((MenuItem)order.ContextMenu.Items[1]).IsEnabled,"patch menu: folder only");
         check(order.SelectedItem==PatchItem()&&B("Inspect").IsEnabled&&!B("Up").IsEnabled&&!B("Down").IsEnabled,"inspectable output");
         Move(-1);Drop(patch,0);
         check(order.SelectedIndex==2&&ids.SequenceEqual(saved),"cannot reorder patch");
@@ -460,11 +510,71 @@ partial class Main {
         config=Profile.Open(profile);mods=Files.Catalog(game);RestoreOrder();Changed();await WaitReview();
         check(appliedPatch==patch&&PatchItem()?.Id==patch&&result.Mods.Length==2,"restored patch row");
         order.SelectedItem=PatchItem();Drop(patch,0);check(ids.Count==2&&B("Inspect").IsEnabled,"restored selection");
+        var dir=Path.Combine(root,patch.Substring(6));
+        var original=ids.ToArray();
+        void Removed(string label){
+            check(appliedPatch==null&&PatchItem()==null&&B("Apply").Content.Equals("应用到游戏")&&
+                Profile.Open(profile).Order.SequenceEqual(original)&&config.Order.SequenceEqual(original)&&
+                !Directory.Exists(dir)&&!mods.ContainsKey(patch)&&File.Exists(Path.Combine(root,"sample/resource/set/test.inc")),label);
+        }
+        async Task WaitRemoval(){
+            for(int i=0;i<300&&busy&&!CanDismissApply;i++)await Task.Delay(50);
+            check(!busy&&!pendingUninstall,"remove completed: "+L("ApplyNotes").Text);
+        }
+        Click("Apply");
+        check(busy&&CanDismissApply&&B("ApplyConfirm").Content.Equals("卸载"),"uninstall prompt");
+        Snapshot(Path.Combine(folder,"uninstall.png"));
+        Click("ApplyCancel");
+        check(!busy&&PatchItem()!=null&&Directory.Exists(dir)&&Profile.Open(profile).Order.Last()==patch,"cancel uninstall");
+        Click("Apply");Click("ApplyConfirm");await WaitRemoval();Removed("manual uninstall");
+        Click("Play");
+        check(CanDismissApply&&B("ApplyConfirm").Content.Equals("安装补丁并启动"),"explicit install before launch");
+        Click("ApplyCancel");Removed("cancel launch keeps patch uninstalled");
+        await ApplyNow();
+        Drop(ids[0],1);await WaitReview();
+        check(PatchItem()?.Id==patch&&Directory.Exists(dir),"no-op drop keeps patch");
         Drop(ids[1],0);
-        check(PatchItem()==null&&config.Order.Last()==patch&&Directory.Exists(Path.Combine(root,patch.Substring(6))),"hide stale patch, keep files and saved order");
-        K("Merge").IsChecked=false;Changed();await WaitReview();await ApplyNow();
+        await WaitRemoval();Removed("reorder removes patch but preserves applied order");
+        // The reversed extension precedes its target. Removal doesn't require a successful review.
+        for(int i=0;i<200&&comparing!=null;i++)await Task.Delay(50);
+        check(comparing==null&&L("Status").Text!="合并补丁已卸载","automatic removal preserves review status");
+        log("Reordered draft: "+L("Status").Text);
+        check(events.Any(e=>e.Level==Severity.Error&&e.Summary.Contains("local/extra")&&
+            e.Details.Contains("extensions/manifest.gem")&&e.Details.Contains("target not found")),"real merge error in session report");
+        check(ids.SequenceEqual(original.Reverse())&&L("Unsaved").IsVisible,"reorder preserved as draft");
+        Drop(ids[1],0);await WaitReview();await ApplyNow();
+        // Simulate editing while Steam is starting: undo cancels the pending removal.
+        launchGrace.Restart();UpdateLaunch();
+        Drop(ids[1],-1);
+        check(pendingUninstall&&!busy&&!B("Apply").IsEnabled&&Profile.Open(profile).Order.Last()==patch,"running guard");
+        Drop(original[1],1);
+        check(!pendingUninstall&&PatchItem()?.Id==patch,"undo cancels pending uninstall");
+        Drop(original[1],-1);
+        launchGrace.Reset();UpdateLaunch();TryPendingUninstall();
+        await WaitRemoval();Removed("deferred uninstall");
+        Drop(original[1],1);await WaitReview();await ApplyNow();
+        K("Merge").IsChecked=false;K("Merge").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        await WaitRemoval();await WaitReview();Removed("merge off removes patch");
+        await ApplyNow();
         check(config.Order.SequenceEqual(ids)&&appliedPatch==null&&PatchItem()==null,"no patch in native mode");
-        log("Confirmation, cancellation, error recovery, apply, inline patch inspection and diff, reload, reorder, native OK");
+        check(B("Apply").Content.Equals("应用到游戏"),"no uninstall without generated patch");
+        K("Merge").IsChecked=true;Changed();await WaitReview();await ApplyNow();
+        var other=Path.Combine(Directory.CreateDirectory(Path.Combine(game,"another")).FullName,"options.set");
+        File.Copy(profile,other);
+        var shared=Review.Uninstall(game,config,patch,new[]{other});
+        check(shared.notice!=null&&Directory.Exists(dir)&&Profile.Open(other).Order.Last()==patch&&shared.updated.Order.SequenceEqual(original),"keep shared patch");
+        File.AppendAllText(other,"\n");
+        var stale=Profile.Open(other);
+        File.AppendAllText(other,"\n");
+        bool refused=false;
+        try{Review.Uninstall(game,stale,patch,new[]{profile});}catch(IOException){refused=true;}
+        check(refused&&Directory.Exists(dir)&&Profile.Open(other).Order.Last()==patch,"external edit blocks removal");
+        var edited=Path.Combine(dir,"resource/set/stock.inc");
+        File.AppendAllText(edited,"; custom change");
+        var custom=Review.Uninstall(game,Profile.Open(other),patch,new[]{profile});
+        check(custom.notice!=null&&File.ReadAllText(edited).EndsWith("; custom change")&&custom.updated.Order.SequenceEqual(original),"keep edited patch");
+        log("Deferred uninstall, shared patch, changed profile and edited patch safety OK");
+        log("Apply, inspect, reload, cancel/manual uninstall, reinstall, automatic uninstall, native OK");
     }
     void TestPatchInspection(Action<bool,string> check){
         const string key="set/test_extra.inc";
@@ -500,11 +610,11 @@ partial class Main {
         });
         bool VerifyComparison(DockPanel panel){
             var tools=panel.Children.OfType<DockPanel>().First();
-            if(!tools.Children.OfType<ComboBox>().Single().IsEnabled)return false;
-            var pickers=tools.Children.OfType<Grid>().Single().Children.OfType<ComboBox>().ToArray();
-            var target=pickers[1].SelectedItem as ScriptSource;
+            var picks=tools.Children.OfType<Grid>().Single();
+            var target=picks.Children.OfType<ContentControl>().Select(c=>c.Content).OfType<ScriptSource>().Single();
             check(target?.Number=="03"&&target.Tip.Contains(selected.Id)&&target.Read().SequenceEqual(result.Patch[key]),"compare against installed file");
-            check(pickers[0].Items.Cast<ScriptSource>().Any(x=>x.Number=="Σ"),"merge preview available");
+            var picker=picks.Children.OfType<ComboBox>().Single();
+            check(picker.SelectedIndex==-1&&picker.Items.Cast<ScriptSource>().Any(x=>x.Number=="Σ"),"merge preview available");
             return true;
         }
         InspectWindow(()=>InspectScript(Win,selected.Item,file,ids.Count,result),VerifyComparison);
@@ -514,8 +624,10 @@ partial class Main {
         if(!mods.TryGetValue("workshop/2978877382",out var fixedMod))return;
         if(mods.TryGetValue("local/airs_sn40_armor",out var armor))
             await ComparePair(armor,fixedMod,"entity/-vehicle/generic/special/inf_crate_eng/inf_crate_eng.def","crate",folder,check,log);
-        if(mods.TryGetValue("local/airs_freya_radar",out var radar))
+        if(mods.TryGetValue("local/airs_freya_radar",out var radar)){
             await ComparePair(fixedMod,radar,"set/panel_control/right_emplacement.set","radar",folder,check,log);
+            await ComparePair(fixedMod,radar,"set/registry/unit.reg","radar-unit",folder,check,log);
+        }
     }
     async Task ComparePair(Mod first,Mod second,string key,string name,string folder,Action<bool,string> check,Action<string> log){
         var pair=await Task.Run(()=>Review.Run(game,new[]{first,second},true));
@@ -534,38 +646,55 @@ partial class Main {
             bool single=selected<0;
             var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(120)};
             int tries=0;Exception error=null;bool popup=false;
-            timer.Tick+=(s,args)=>{
+            timer.Tick+=async(s,args)=>{
                 var window=Win.OwnedWindows.Cast<Window>().FirstOrDefault();
                 if(window==null)return;
                 try{
                     var panel=(DockPanel)window.Content;
                     var tools=panel.Children.OfType<DockPanel>().First();
-                    if(!tools.Children.OfType<ComboBox>().Single().IsEnabled&&++tries<80)return;
-                    var pickers=tools.Children.OfType<Grid>().Single().Children.OfType<ComboBox>().ToArray();
-                    var a=pickers[0];var b=pickers[1];
+                    var picks=tools.Children.OfType<Grid>().Single();
+                    var pinned=picks.Children.OfType<ContentControl>().Select(c=>c.Content).OfType<ScriptSource>().Single();
+                    var b=picks.Children.OfType<ComboBox>().Single();
+                    if(!b.Items.Cast<ScriptSource>().Any(x=>x.Number=="◆")&&++tries<80)return;
                     var code=panel.Children.OfType<ScriptView>().Single();
                     void Verify(byte[] x,byte[] y){
                         string Normalize(byte[] bytes)=>Files.Utf.GetString(bytes).TrimStart('\uFEFF').Replace("\r\n","\n").Replace('\r','\n');
-                        check(code.Diff!=null&&ScriptPane.FilterCopy(string.Join("\n",code.Diff.Source.Select(r=>r.Code)),0,code.Diff.Source).Replace("\r\n","\n")==Normalize(x),"left bytes");
-                        check(ScriptPane.FilterCopy(string.Join("\n",code.Diff.Final.Select(r=>r.Code)),0,code.Diff.Final).Replace("\r\n","\n")==Normalize(y),"right bytes");
+                        check(code.Diff!=null&&string.Join("\n",code.Diff.Source.Where(r=>r.Number!=0).Select(r=>r.Code))==Normalize(x),"left bytes");
+                        check(string.Join("\n",code.Diff.Final.Where(r=>r.Number!=0).Select(r=>r.Code))==Normalize(y),"right bytes");
                     }
-                    check(a.Items.Count==(single?2:4)&&a.SelectedIndex==0&&b.SelectedIndex==(single?1:selected+1),"scope and defaults "+name+" "+selected);
-                    Verify(stock.Read(),single?file.Read():selected==2?pair.Final(entry):pair.Source(entry,selected));
+                    bool output=selected==2;
+                    var left=single?file.Read():output?pair.Final(entry):pair.Source(entry,selected);
+                    var choices=b.Items.Cast<ScriptSource>().ToArray();
+                    var expected=entry.ActiveProviders.Where(i=>i!=selected).Select(i=>(i+1).ToString("00"));
+                    check(b.SelectedIndex==-1&&pinned.Read().SequenceEqual(left)&&
+                        (single?choices.Length==1:pinned.Number==(output?"Σ":(selected+1).ToString("00"))&&
+                         choices.Select(x=>x.Number).SequenceEqual(new[]{"◆"}.Concat(expected).Concat(output?Array.Empty<string>():new[]{"Σ"}))),
+                         "effective scope and defaults "+name+" "+selected);
+                    check(code.Diff==null&&!code.FinalEditor.IsVisible,"full width initially");
                     if(!popup){
                         Capture(panel,name+(single?"-single":selected==2?"-review":"-inspect-"+selected));
-                        if(!single){a.IsDropDownOpen=true;popup=true;return;}
+                        if(!single){b.IsDropDownOpen=true;popup=true;return;}
                     }
                     if(!single){
-                        var drop=(System.Windows.Controls.Primitives.Popup)a.Template.FindName("PART_Popup",a);
+                        var drop=(System.Windows.Controls.Primitives.Popup)b.Template.FindName("PART_Popup",b);
                         Capture((FrameworkElement)drop.Child,name+"-menu-"+selected);
-                        a.IsDropDownOpen=false;
-                        b.SelectedIndex=3;
-                        Verify(stock.Read(),pair.Final(entry));
-                        a.SelectedIndex=1;b.SelectedIndex=2;
-                        Verify(pair.Source(entry,0),file.Read());
+                        b.IsDropDownOpen=false;
                     }
-                    b.SelectedIndex=a.SelectedIndex;
-                    Verify(file.Read(),single?stock.Read():pair.Source(entry,0));
+                    timer.Stop();
+                    foreach(var choice in choices){
+                        check(choice!=pinned,"pinned source excluded");
+                        b.SelectedItem=choice;
+                        for(int t=0;t<200&&code.Diff==null;t++)await Task.Delay(20);
+                        check(code.Diff!=null,"comparison did not finish: "+name+" / "+selected+" / "+choice.Number);
+                        Verify(left,choice.Read());
+                        if(choice.Number=="◆")Capture(panel,name+"-stock-"+selected);
+                        if(choice.Number=="Σ"){
+                            check(choice.Read().SequenceEqual(pair.Final(entry)),"review output "+name);
+                            if(entry.NativeCopies.Contains(selected))Capture(panel,name+"-file-vs-final");
+                        }
+                    }
+                    picks.Children.OfType<Button>().Single(x=>x.Name=="ClearComparison").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                    check(code.Diff==null&&b.SelectedIndex<0&&!code.FinalEditor.IsVisible,"clear comparison");
                 }catch(Exception ex){error=ex;}
                 timer.Stop();window.Close();
             };
@@ -576,7 +705,7 @@ partial class Main {
             timer.Stop();
             if(error!=null)throw error;
         }
-        log(name+": stock, inactive, both active inspectors, review, swap OK");
+        log(name+": pinned source, inactive, both active inspectors, stock and clear OK; effective inputs: "+string.Join(", ",entry.ActiveProviders));
     }
     static void CheckDiff(Action<bool,string> check){
         byte[] Bytes(string s)=>System.Text.Encoding.UTF8.GetBytes(s);
@@ -585,15 +714,13 @@ partial class Main {
             view.Compare(Bytes(before),Bytes(after),"Demo");
             var diff=view.Diff;
             check(diff.Removed==removed&&diff.Added==added&&diff.Source.Count==diff.Final.Count,"diff alignment");
-            void Side(RichTextBox editor,System.Collections.Generic.List<ScriptDiff.Line> rows,string original){
+            void Side(ScriptPane editor,string original){
                 editor.SelectAll();
-                var data=new DataObject();
-                editor.RaiseEvent(new DataObjectCopyingEventArgs(data,false));
-                string copied=data.GetData(DataFormats.UnicodeText) as string??"";
+                string copied=editor.SelectedText();
                 check(copied.Replace("\r\n","\n")==original.Replace("\r\n","\n"),"copy exact script without diff decorations");
             }
-            Side(view.SourceEditor,diff.Source,before);
-            Side(view.FinalEditor,diff.Final,after);
+            Side(view.SourceEditor,before);
+            Side(view.FinalEditor,after);
         }
         Verify("{speed 1.0}\n\nend","{speed 2.0}\n\t; added\n\nend",1,2);
         check(view.Diff.Source[0].HighlightStart==7&&view.Diff.Final[0].HighlightEnd==8&&view.Diff.Source[1].Number==0,"changed span");
@@ -631,32 +758,38 @@ partial class Main {
         check(advanced.Issue==""&&advanced.HasManifest&&!plain.HasManifest,"manifest detection");
         mods[advanced.Id]=advanced;mods[plain.Id]=plain;
         ids=new[]{advanced.Id,plain.Id}.ToList();saved=ids.ToList();
-        English=false;Translate();C("Source").SelectedIndex=0;X("Find").Text="GEM Probe";Changed();
+        English=false;language="zh";Translate();C("Source").SelectedIndex=0;X("Find").Text="GEM Probe";Changed();
         for(int i=0;i<300&&result==null;i++)await Task.Delay(100);
         check(result!=null&&result.Patch.Count==2&&result.Combined.SequenceEqual(new[]{2,0}),"compiled outputs");
         check(order.Items.Cast<Row>().First().ExtensionTip.Contains("命中 1，跳过 1"),"condition summary");
-        check(result.Paths[entry].Extensions.SequenceEqual(new[]{0})&&result.Chain(result.Paths[created]).Contains("[拓展]"),"advanced attribution");
+        check(result.Paths[entry].Extensions.SequenceEqual(new[]{0})&&result.Chain(result.Paths[created]).Contains("[扩展]"),"advanced attribution");
         foreach(var box in new[]{left,order}){
             var rows=box.Items.Cast<Row>().ToList();
-            check(rows.Count==2&&rows[0].ExtensionVisible==Visibility.Visible&&rows[0].ExtensionLabel=="拓展"&&
+            check(rows.Count==2&&rows[0].ExtensionVisible==Visibility.Visible&&rows[0].ExtensionLabel=="扩展"&&
                 rows[1].ExtensionVisible==Visibility.Collapsed,"advanced badge "+box.Name);
         }
         await Task.Delay(100);Snapshot(Path.Combine(folder,"advanced.png"));
-        check(!B("LibExport").IsEnabled&&!B("OrderExport").IsEnabled,"no recursive export");
-        left.SelectedIndex=order.SelectedIndex=1;
-        check(B("LibExport").IsEnabled&&B("OrderExport").IsEnabled,"export from both lists");
+        foreach(var list in new[]{left,order}){
+            var open=(MenuItem)list.ContextMenu.Items[0];
+            var export=(MenuItem)list.ContextMenu.Items[1];
+            check(!PrepareModMenu(list,null),"ignore empty space");
+            check(PrepareModMenu(list,(Row)list.Items[0])&&open.IsEnabled&&!export.IsEnabled,"no recursive export");
+            check(PrepareModMenu(list,(Row)list.Items[1])&&open.IsEnabled&&export.IsEnabled&&list.SelectedIndex==1,"export from "+list.Name);
+            check(((Row)list.ContextMenu.DataContext).Item==plain&&open.ToolTip.ToString().Contains(plain.Root),"context targets right-clicked mod");
+        }
         var timer=new System.Windows.Threading.DispatcherTimer{Interval=TimeSpan.FromMilliseconds(160)};
         bool opened=false;
         timer.Tick+=(s,e)=>{
             timer.Stop();
-            var child=Win.OwnedWindows.Cast<Window>().FirstOrDefault(w=>w.Title=="导出拓展包");
+            var child=Win.OwnedWindows.Cast<Window>().FirstOrDefault(w=>w.Title=="导出扩展包");
             if(child==null)return;
             var controls=((StackPanel)child.Content).Children;
             opened=controls.OfType<CheckBox>().Single().IsChecked==false&&controls.OfType<StackPanel>().Single().Children.OfType<Button>()
                 .Select(b=>b.Content.ToString()).SequenceEqual(new[]{"保存为文件夹…","保存 ZIP…","取消"});
             child.Close();
         };
-        timer.Start();ExportSelected(order);timer.Stop();
+        order.SelectedIndex=0;
+        timer.Start();((MenuItem)order.ContextMenu.Items[1]).RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));timer.Stop();
         check(opened,"export dialog");
         left.SelectedIndex=order.SelectedIndex=0;
         var patch=Path.Combine(fixture,"mods",result.Install(fixture).Substring(6));
@@ -702,6 +835,8 @@ partial class Main {
         var second=Review.Run(game,new[]{a,b},false);
         var warning=Compatibility.Check(game,second,default).Single();
         check(warning.Message.Contains("alpha → beta")&&warning.RelatedMods.SequenceEqual(new[]{a.Id,b.Id})&&warning.Line==2,"included actions");
+        check(warning.Sites.Count==2&&warning.Sites[1].Path.EndsWith("extra.inc")&&warning.Sites[1].Line==1&&
+            warning.Sites[1].Owner==b.Name&&Files.Utf.GetString(warning.Sites[1].Source.Read()).Contains("beta"),"nested button links");
         Put(b,path,open+beta+"}");
         var last=Review.Run(game,new[]{a,b},false);
         check(Compatibility.Check(game,last,default).Count==0,"overridden action is not live");
@@ -779,6 +914,22 @@ partial class Main {
             }
         }
         var radar=result.Layers[1].ToDictionary(p=>p.Key,p=>p.Value.Read());
+        Write(disk,new System.Collections.Generic.Dictionary<string,byte[]>{
+            ["ui/preview.DDS"]=Files.Bytes("asset"),["danger.cmd"]=Files.Bytes("text only")});
+        using(var session=new PackageSession()){
+            var assets=Packages.Inventory(copy,session,true).ToList();
+            foreach(var f in assets){
+                string ext=PreviewExtension(f);
+                var executable=f.Member=="danger.cmd";
+                check(executable?ext==".txt":ext==".dds"&&FileKind(f).name=="贴图","safe external file kind");
+                string tmp=ExternalPath(f,ext);
+                try{
+                    check(Path.GetFileName(tmp).StartsWith("GEM-preview-")&&Path.GetExtension(tmp)==ext&&
+                        File.ReadAllText(tmp)==(executable?"text only":"asset"),"isolated preview");
+                }finally{File.Delete(tmp);}
+            }
+            check(assets.Count==2,"packed preview fixtures");
+        }
         Write(disk,radar);
         using(var session=new PackageSession()){
             var cached=ModInventory.Get(copy,session,default);

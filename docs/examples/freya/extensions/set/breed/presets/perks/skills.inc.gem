@@ -1,0 +1,4 @@
+{patch
+    {append "define:engineer/barricade" first {"fortifications" "airs_freya_radar"}}
+    {append "define:engineer_heavy_fin/barricade" first {"fortifications" "airs_freya_radar"}}
+}

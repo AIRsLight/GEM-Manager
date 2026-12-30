@@ -34,10 +34,14 @@ static string scopePath(const string& scope){
 static SV token(SV s){
     return s.size()>=2&&s.front()=='"'&&s.back()=='"'?s.substr(1,s.size()-2):s;
 }
-static bool matches(const Block& b,SV step){
+static bool matches(const Block& b,SV step,bool folded=false){
     auto colon=step.find(':');
     auto head=step.substr(0,colon);
-    if(head.empty()||token(b.head())!=head)return false;
+    if(head.empty()||b.head().empty())return false;
+    if(folded){
+        // SDL keyword reads normalize case. Never fold literal names or calls.
+        if(b.open!='{'||b.head().front()=='"'||lower(b.head())!=lower(head))return false;
+    }else if(token(b.head())!=head)return false;
     if(colon==SV::npos)return true;
     auto name=step.substr(colon+1);
     if(name.empty())return false;
@@ -51,6 +55,17 @@ static bool matches(const Block& b,SV step){
     }
     return b.atoms.size()>1 && token(b.atoms[1])==name;
 }
+static const Block* selectChild(const Block& parent,SV step,const char* ambiguous){
+    for(bool folded:{false,true}){
+        const Block* found=nullptr;
+        for(auto& child:parent.children)if(matches(child,step,folded)){
+            if(found)fail(ambiguous+string(step));
+            found=&child;
+        }
+        if(found)return found;
+    }
+    return nullptr;
+}
 static const Block* findNode(const Block& doc,SV selector,bool optional){
     auto node=&doc;
     if(selector=="/")return node;
@@ -59,11 +74,7 @@ static const Block* findNode(const Block& doc,SV selector,bool optional){
     while(!selector.empty()){
         auto end=selector.find('/');
         auto step=selector.substr(0,end);
-        const Block* found=nullptr;
-        for(auto& child:node->children)if(matches(child,step)){
-            if(found)fail("ambiguous selector: "+string(step));
-            found=&child;
-        }
+        const Block* found=selectChild(*node,step,"ambiguous selector: ");
         if(!found){
             if(optional)return nullptr;
             fail("missing selector: "+string(step));
@@ -95,11 +106,25 @@ static bool condition(const Block& b,Leaf& leaf,unsigned depth=0){
     if(b.atoms.size()<2||!b.children.empty())fail("invalid condition arguments");
     return leaf(b,literal(b.atoms[1]));
 }
-static bool testScript(const string& current,const Op& op,unsigned& budget){
+// Send a typed comparison to the owning mod. The host validates the setting
+// against its schema; names and values never cross from one layer to another.
+static bool configured(const Block& b,const string& id,uint32_t layer,GemQuery query,void* context){
+    if(!query||b.atoms.size()>4||id.find('\n')!=string::npos)fail("invalid config condition");
+    string op=b.atoms.size()==4?b.atoms[2]:"eq";
+    if(op!="eq"&&op!="ne"&&op!="gt"&&op!="ge"&&op!="lt"&&op!="le")fail("invalid config operator: "+op);
+    auto expected=b.atoms.size()==2?SV("true"):token(b.atoms.back());
+    if(expected.size()>1024||expected.find_first_of("\r\n")!=SV::npos)fail("invalid config operand: "+id);
+    string arg=id+"\n"+op+"\n"+string(expected);
+    int result=query(context,layer,"config",asBytes(arg));
+    if(result!=0&&result!=1)fail("invalid config reference: "+id);
+    return result==1;
+}
+static bool testScript(const string& current,const Op& op,unsigned& budget,GemQuery query,void* context){
     auto expr=sdl::parse(op.payload,budget);
     Block root;
     if(!current.empty())root=sdl::parse(current,budget);
     auto lookup=[&](const Block& b,const string& selector){
+        if(b.head()=="config")return configured(b,selector,op.layer,query,context);
         bool equals=b.head()=="equals";
         if(equals?b.atoms.size()<3:(b.head()!="exists"||b.atoms.size()!=2))
             fail("expected exists or equals in patch");
@@ -166,6 +191,7 @@ static string importPath(const string& path,const string& literal){
 // Keep only the first equivalent import in a scope. The arguments are part
 // of the identity. Other statements, even repeated ones, remain byte-for-byte.
 struct Imports {
+    string location;
     std::map<string,std::set<string>> scopes;
     std::map<string,std::set<string>> positioned;
     std::set<string> targets;
@@ -226,12 +252,14 @@ static void appendAt(string& doc,const string& path,const Block& parent,const Op
     if(op.where=="first"&&!parent.children.empty())at=offset(doc,parent.children.front().raw);
     if(!op.anchor.empty()){
         bool file=op.anchor.rfind("include:",0)==0;
-        string target=file?importPath(path,"\""+op.anchor.substr(8)+"\""):"";
-        for(auto& b:parent.children){
-            if(file?(!isImport(b)||sdl::includeKey(path,b.atoms[1])!="/"+target):!matches(b,op.anchor))continue;
-            if(anchor)fail("ambiguous insertion anchor: "+op.anchor);
-            anchor=&b;
-        }
+        if(file){
+            string target="/"+importPath(path,"\""+op.anchor.substr(8)+"\"");
+            for(auto& b:parent.children){
+                if(!isImport(b)||sdl::includeKey(path,b.atoms[1])!=target)continue;
+                if(anchor)fail("ambiguous insertion anchor: "+op.anchor);
+                anchor=&b;
+            }
+        }else anchor=selectChild(parent,op.anchor,"ambiguous insertion anchor: ");
         if(!anchor)fail("missing insertion anchor: "+op.anchor);
         at=offset(doc,anchor->raw)+(op.where=="after"?anchor->raw.size():0);
     }
@@ -253,7 +281,8 @@ static const Block* parentOf(const Block& root,const string& selector,bool optio
     if(!selector.empty())return findNode(root,selector,optional);
     return root.children.size()==1&&root.children.front().open=='{'?&root.children.front():&root;
 }
-static void apply(string& doc,const string& path,const Op& op,unsigned& budget,Imports* tracked=nullptr){
+#include "arithmetic.inl"
+static bool apply(string& doc,const string& path,const Op& op,unsigned& budget,Imports* tracked=nullptr){
     if(op.kind=="create"){
         if(!doc.empty())fail("create target already exists");
         doc=op.payload;
@@ -266,11 +295,14 @@ static void apply(string& doc,const string& path,const Op& op,unsigned& budget,I
             if(!node.open)fail("cannot remove a file");
             replace(doc,node.raw,"");
         }else if(op.kind=="modify"){
-            if(!node.open)fail("cannot modify the document root");
             auto edit=sdl::parse(op.payload,budget);
-            if(edit.children.size()!=1)fail("modify requires one value or replace block");
+            if(!edit.atoms.empty()||edit.children.size()!=1)fail("modify requires exactly one operation");
             auto& value=edit.children.front();
-            if(value.head()=="value" && value.open=='{' && value.atoms.size()>1 &&
+            if(!node.open&&value.head()!="each_arg")fail("cannot modify the document root");
+            if(arithmetic::operation(value.head()))arithmetic::field(doc,node,arithmetic::Calculation(value));
+            else if(value.head()=="arg"||value.head()=="each_arg"){
+                if(!arithmetic::arguments(doc,node,value))return false;
+            }else if(value.head()=="value" && value.open=='{' && value.atoms.size()>1 &&
                value.children.empty() && node.open=='{' && !node.head().empty() && node.children.empty()){
                 string out="{"+string(node.head());
                 for(size_t i=1;i<value.atoms.size();++i)out+=" "+value.atoms[i];
@@ -278,7 +310,7 @@ static void apply(string& doc,const string& path,const Op& op,unsigned& budget,I
             }else if(value.open=='{' && value.head()=="replace" && value.atoms.size()==1 &&
                      value.children.size()==1 && !value.interleaved)
                 replace(doc,node.raw,string(value.children.front().raw));
-            else fail("use {value ...} for a leaf or {replace {complete node}}");
+            else fail("expected value, replace, add, sub, mul, div, arg or each_arg");
         }else if(op.kind=="merge"){
             auto part=sdl::parse(op.payload,budget);
             if(!part.atoms.empty())fail("expected a fragment");
@@ -297,5 +329,6 @@ static void apply(string& doc,const string& path,const Op& op,unsigned& budget,I
     }
     check(doc);
     sdl::parse(doc,budget);
+    return true;
 }
 } // namespace delta

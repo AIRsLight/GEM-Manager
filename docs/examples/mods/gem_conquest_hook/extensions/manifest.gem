@@ -1,0 +1,5 @@
+{extension
+    {mission "map/multi/**/campaign_capture_the_flag.mi"
+        {include "/map/gem_conquest_hook/start.mi"}
+    }
+}

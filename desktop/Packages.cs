@@ -7,7 +7,7 @@ using System.Threading;
 using static GEM.Texts;
 
 namespace GEM {
-// An entry name is only a lookup key. Never extract or execute archive members.
+// Entry names are lookup keys, never local output paths. Preview copies use generated names.
 sealed class Resource {
     internal Audit.Doc Parsed;
     public string Disk,Member,Path,Key,Package,Virtual;
@@ -18,7 +18,7 @@ sealed class Resource {
         using(var session=new PackageSession())return session.Read(this);
     }
     public static byte[] ReadEntry(ZipArchiveEntry entry){
-        if(entry.Length>8388608)throw new InvalidDataException(T("脚本超过 8 MiB：","Script exceeds 8 MiB: ")+entry.FullName);
+        if(entry.Length>8388608)throw Failure(msg=>new InvalidDataException(msg),"脚本超过 8 MiB：","Script exceeds 8 MiB: ",entry.FullName);
         byte[] bytes=new byte[entry.Length];
         using(var s=entry.Open()){
             int pos=0;
@@ -49,7 +49,7 @@ sealed class PackageSession : IDisposable {
         if(r.Member==null)return Files.Read(r.Disk);
         try{
             var entry=Archive(r.Disk).GetEntry(r.Member);
-            if(entry==null||entry.Length!=r.Size)throw new InvalidDataException(T("资源已变化，请重新审查","Resource changed. Rescan."));
+            if(entry==null||entry.Length!=r.Size)throw Failure(msg=>new InvalidDataException(msg),"资源已变化，请重新审查","Resource changed. Rescan.");
             return Resource.ReadEntry(entry);
         }catch(Exception e) when(e is InvalidDataException||e is IOException||e is NotSupportedException){
             throw new InvalidDataException(r.Origin+": "+e.Message,e);
@@ -84,11 +84,22 @@ sealed class ModInventory {
 }
 
 static class Packages {
+    public const string Manifest="extensions/manifest.gem";
+    public static string RuleFile(string key)=>"extensions/"+key+".gem";
+    public static string RuleTarget(string path)=>path.Substring("extensions/".Length,path.Length-"extensions/".Length-".gem".Length);
+    public static bool IsRule(string path)=>path.StartsWith("extensions/",StringComparison.OrdinalIgnoreCase)&&
+        path.EndsWith(".gem",StringComparison.OrdinalIgnoreCase);
     public static bool IsPak(string path)=>path.EndsWith(".pak",StringComparison.OrdinalIgnoreCase);
     static string ScriptKey(string relative){
         string path=relative.ToLowerInvariant();
-        if(path.StartsWith("extensions/",StringComparison.Ordinal)&&Files.Safe(path)&&
-           (path=="extensions/manifest.gem"||path.EndsWith(".inc",StringComparison.Ordinal)))return path;
+        if(IsRule(path)){
+            if(!Files.Safe(path)&&!(path.StartsWith("extensions/set/stuff/",StringComparison.Ordinal)&&
+                path.EndsWith("/.presets.gem",StringComparison.Ordinal)&&Files.Safe(path.Replace("/.presets.gem","/presets.gem"))))
+                throw new InvalidDataException("Invalid extension path: "+relative);
+            return path;
+        }
+        if(path.StartsWith("extensions/",StringComparison.Ordinal)&&path.EndsWith(".inc",StringComparison.Ordinal)&&Files.Safe(path))return path;
+        if(path.StartsWith("extensions/map/",StringComparison.Ordinal)&&MissionMerge.IsMi(path)&&Files.Safe(path))return path;
         if(!path.StartsWith("resource/",StringComparison.Ordinal))return null;
         string key=path.Substring(9);
         if(MissionMerge.IsMi(key)&&Files.Safe(key))return key;
@@ -99,27 +110,27 @@ static class Packages {
         ZipArchive zip;
         try{zip=session.Archive(disk);}
         catch(InvalidDataException ex){throw new InvalidDataException(path+": "+ex.Message,ex);}
-        if(zip.Entries.Count>500000)throw new InvalidDataException(path+": "+T("包内文件数超限","Too many archive members"));
+        if(zip.Entries.Count>500000)throw Failure(msg=>new InvalidDataException(msg),"包内文件数超限","Too many archive members",prefix:path+": ");
         int rank=0;
         if(patch){
             if(!int.TryParse(System.IO.Path.GetFileNameWithoutExtension(path),out rank)||rank<1)
-                throw new InvalidDataException(path+": "+T("无法确定补丁序号","Unknown patch order"));
+                throw Failure(msg=>new InvalidDataException(msg),"无法确定补丁序号","Unknown patch order",prefix:path+": ");
             var meta=zip.GetEntry(".patch");
             if(meta!=null){
                 string text=Files.Utf.GetString(Resource.ReadEntry(meta));
                 var id=System.Text.RegularExpressions.Regex.Match(text,@"(?i)\{id\s+(\d+)\s*\}");
                 if(!id.Success||!int.TryParse(id.Groups[1].Value,out int value)||value!=rank)
-                    throw new InvalidDataException(path+": "+T("补丁序号不匹配","Patch ID mismatch"));
+                    throw Failure(msg=>new InvalidDataException(msg),"补丁序号不匹配","Patch ID mismatch",prefix:path+": ");
             }
         }
         foreach(var item in zip.Entries){
             var name=item.FullName.Replace('\\','/');
             if(name.EndsWith("/",StringComparison.Ordinal)||name==".patch")continue;
             if(name.Length>2048||name.IndexOfAny(new[]{':','\0','\r','\n'})>=0||name.Split('/').Any(s=>s==""||s=="."||s==".."))
-                throw new InvalidDataException(path+": "+T("无效的包内路径","Invalid member path"));
+                throw Failure(msg=>new InvalidDataException(msg),"无效的包内路径","Invalid member path",prefix:path+": ");
             string relative=patch&&name.StartsWith("resource/",StringComparison.OrdinalIgnoreCase)?name:prefix+name;
             if(IsPak(relative)&&relative.StartsWith("resource/",StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException(path+": "+T("尚不支持嵌套资源包","Nested packages are not supported"));
+                throw Failure(msg=>new InvalidDataException(msg),"尚不支持嵌套资源包","Nested packages are not supported",prefix:path+": ");
             yield return new Resource{Disk=disk,Package=path,Path=path+"/"+name,Member=item.FullName,Size=item.Length,Key=ScriptKey(relative),Virtual=relative,Rank=rank};
         }
     }
@@ -149,7 +160,7 @@ static class Packages {
             if((file.Attributes&FileAttributes.ReparsePoint)!=0)throw new IOException(path);
             if(pat||pak){
                 foreach(var entry in Members(disk,path,session,pat)){
-                    if(++entries>500000)throw new InvalidDataException(T("包内文件数超限","Too many archive entries"));
+                    if(++entries>500000)throw Failure(msg=>new InvalidDataException(msg),"包内文件数超限","Too many archive entries");
                     token.ThrowIfCancellationRequested();
                     yield return entry;
                 }
@@ -166,7 +177,7 @@ static class Packages {
                 if(f.Rank<prev.Rank)continue;
                 if(f.Rank==prev.Rank){
                     if(f.Disk==prev.Disk||f.Size!=prev.Size||!session.Read(prev).SequenceEqual(session.Read(f)))
-                        throw new InvalidDataException(T("模组内部同路径优先级不明确：","Ambiguous within-mod path: ")+prev.Origin+" / "+f.Origin);
+                        throw Failure(msg=>new InvalidDataException(msg),"模组内部同路径优先级不明确：","Ambiguous within-mod path: ",prev.Origin+" / "+f.Origin);
                     continue;
                 }
             }

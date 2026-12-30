@@ -5,7 +5,6 @@ using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows;
-using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
@@ -79,29 +78,52 @@ partial class Main {
             view.Compare(large,"Base","Mod");
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             dialog.UpdateLayout();
-            Log($"First page incl. WPF layout: {watch.ElapsedMilliseconds} ms; total pages {view.PageCount}");
-            Check(view.Page==0&&view.PageCount>1,"bounded pages");
-            view.Move(1);
-            for(int t=0;t<40;t++){
-                await Task.Delay(50);
+            var a=view.SourceEditor;var b=view.FinalEditor;
+            Log($"First viewport incl. WPF layout: {watch.ElapsedMilliseconds} ms; rendered rows {a.CachedRows}");
+            Check(a.CachedRows>0&&a.CachedRows<100&&a.ExtentHeight>999999,"bounded initial viewport");
+            void Aligned(double offset){
                 dialog.UpdateLayout();
-                if(view.SourceEditor.VerticalOffset>0&&Math.Abs(view.FinalEditor.VerticalOffset-view.SourceEditor.VerticalOffset)<.1)break;
+                Check(Math.Abs(a.VerticalOffset-b.VerticalOffset)<.1&&Math.Abs(a.VerticalOffset-offset)<.1,"scroll sync "+offset);
             }
-            Check(view.Page==view.PageCount-1&&view.PageStart>49000,"last change page");
-            Check(Math.Abs(view.FinalEditor.VerticalOffset-view.SourceEditor.VerticalOffset)<.1&&
-                  Math.Abs(view.SourceEditor.VerticalOffset-(view.SourceEditor.ExtentHeight-view.SourceEditor.ViewportHeight))<1,"page scroll sync");
-            string Content()=>new TextRange(view.Document.ContentStart,view.Document.ContentEnd).Text.TrimEnd('\r','\n');
-            Check(Content().EndsWith("{item 50000}")&&!Content().Contains("{item 1}"),"page content");
+            for(int i=375;i<395;i++){
+                double offset=i*LineGutter.Pitch+3;
+                (i%2==0?a:b).ScrollToVerticalOffset(offset);
+                Aligned(offset);
+                Check(a.FirstVisible==i-1&&a.Code(i)=="{item "+(i+1)+"}","continuous scrolling across old boundary");
+            }
+            view.Move(1);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Aligned(a.ExtentHeight-a.ViewportHeight);
+            Check(a.FirstVisible>49000&&a.CachedRows<120&&b.CachedRows<120,"bounded last change");
+            Check(a.Code(49999)=="{item 50000}"&&b.Code(49999)=="{item last}","end content");
             var bmp=new RenderTargetBitmap((int)view.ActualWidth,(int)view.ActualHeight,96,96,PixelFormats.Pbgra32);
             bmp.Render(view);
             var enc=new PngBitmapEncoder();enc.Frames.Add(BitmapFrame.Create(bmp));
             using(var f=File.Create(Path.Combine(folder,"large-diff.png")))enc.Save(f);
             view.Move(-1);
-            Check(view.Page==0&&Content().StartsWith("{item 1}"),"previous change page");
-            view.Display(string.Join("\n",large.Source.Select(line=>line.Code)),1);
-            view.ShowPage(view.PageCount-1);
-            Check(Content().EndsWith("{item 50000}"),"untruncated raw preview");
-            Log("Cross-page navigation, sync and raw preview OK");
+            Aligned(0);
+            var script=string.Join("\n",large.Source.Select(line=>line.Code));
+            a.SelectAll();
+            Check(a.SelectedText().Replace("\r\n","\n")==script,"entire diff column copied");
+            view.Display(script,1);
+            dialog.UpdateLayout();
+            a.ScrollToVerticalOffset(a.ExtentHeight);
+            Check(a.FirstVisible>49000&&a.Code(49999)=="{item 50000}","untruncated raw preview");
+            view.Display(script,1,marked:49000);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            dialog.UpdateLayout();
+            double position=48999*LineGutter.Pitch-a.VerticalOffset;
+            Check(view.MarkedLine==49000&&a.Code(48999)=="{item 49000}"&&position>=0&&position<a.ViewportHeight,"definition in view");
+            a.SelectAll();
+            a.ScrollToVerticalOffset(0);
+            Check(a.SelectedText().Replace("\r\n","\n")==script&&a.Marked==49000,"full selection and marker survive scroll");
+            view.Display(new string('\t',60)+"{item 终点}",1);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(a.ScrollableWidth>0&&a.Highlighted,"wide tabbed row");
+            view.Display("short",1);
+            await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
+            Check(a.ScrollableWidth==0&&a.VerticalOffset==0&&!a.Highlighted,"short replacement resets viewport");
+            Log("Continuous scrolling, sync, definition jumps and whole-file copy OK");
         }finally{dialog.Close();}
         Log("OK");
     }

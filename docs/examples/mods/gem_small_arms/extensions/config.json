@@ -1,0 +1,18 @@
+{
+  "options": [
+    {
+      "id": "bonus", "type": "number", "default": 3, "min": 1, "max": 20, "step": 1,
+      "label": "对人伤害增量", "labelEn": "Human damage bonus",
+      "description": "各自按原值增加。不会修改对装甲伤害。",
+      "descriptionEn": "Added to each original value. Armor damage is unchanged."
+    },
+    {
+      "id": "scope", "type": "dropdown", "default": "infantry",
+      "label": "武器范围", "labelEn": "Weapon selection",
+      "choices": [
+        {"value": "rifles", "label": "步枪与狙击步枪", "labelEn": "Rifles and sniper rifles"},
+        {"value": "infantry", "label": "另含手枪、冲锋枪", "labelEn": "Also include pistols and SMGs"}
+      ]
+    }
+  ]
+}

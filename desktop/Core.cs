@@ -22,7 +22,8 @@ sealed partial class Core : IDisposable {
     delegate int ReadLayer(IntPtr ctx,uint layer,string path,out Layer data);
     delegate int Query(IntPtr ctx,uint layer,string kind,Layer argument);
     delegate int Counts(IntPtr view,uint layer,out int matched,out int skipped);
-    delegate int Apply(IntPtr store,ulong revision,uint mode,[In]Layer[] layers,uint count,ReadLayer read,IntPtr ctx,out Report report,Query query);
+    delegate int Expand(IntPtr ctx,uint layer,string pattern,int copiesOnly,Layer created,out Layer result);
+    delegate int Apply(IntPtr store,ulong revision,uint mode,[In]Layer[] layers,uint count,ReadLayer read,IntPtr ctx,out Report report,Query query,Layer overrides,Expand expand);
     delegate IntPtr Acquire(IntPtr store,ulong revision);
     delegate int Write(IntPtr ctx,string path,Layer data);
     delegate int Visit(IntPtr view,Write emit,IntPtr ctx);
@@ -50,7 +51,7 @@ sealed partial class Core : IDisposable {
     }
     public string Delta(string key,byte[] original,byte[] edited){
         if(module==IntPtr.Zero)Open();
-        converter??=Symbol<ConvertScript>("export_patch");
+        converter??=Symbol<ConvertScript>("export_rule");
         declaration??=new byte[512*1024];
         int n=Pinned(original,edited,(a,b)=>converter(key,a,b,declaration,(uint)declaration.Length));
         return n==1?"":n>2&&n<=declaration.Length?Files.Utf.GetString(declaration,0,n):null;
@@ -103,8 +104,9 @@ sealed partial class Core : IDisposable {
         store=Symbol<Create>("create")();
         if(store==IntPtr.Zero)throw new InvalidOperationException("GEMCore");
     }
-    Layer Index(Dictionary<string,Resource> scripts){
-        var names=scripts.Keys.Where(k=>!MissionMerge.IsMi(k)).OrderBy(k=>k,StringComparer.Ordinal).ToList();
+    Layer Index(IEnumerable<string> scripts){
+        var names=scripts.Where(k=>!MissionMerge.IsMi(k)).OrderBy(k=>k,StringComparer.Ordinal).ToList();
+        if(names.Count==0)return default;
         int bytes=checked(names.Count*IntPtr.Size+names.Sum(s=>s.Length+1));
         IntPtr block=Marshal.AllocHGlobal(bytes);
         blocks.Add(block);
@@ -117,11 +119,20 @@ sealed partial class Core : IDisposable {
         }
         return new Layer{Data=block,Count=(uint)names.Count};
     }
+    readonly Dictionary<uint,ModSettings> settings=new Dictionary<uint,ModSettings>();
+    // Mission fragments and ordinary rules must see the very same settings snapshot.
+    internal byte[] ExpandExtension(int layer,byte[] bytes){
+        settings.TryGetValue((uint)layer+1,out var options);
+        return ModSettings.Expand(bytes,options);
+    }
     int Read(IntPtr ctx,uint index,string key,out Layer data){
         data=default;
         try{
             byte[] bytes;
-            if(index>0) bytes=session.Read(files[(int)index-1][key]);
+            if(index>0){
+                bytes=session.Read(files[(int)index-1][key]);
+                if(key.StartsWith("extensions/",StringComparison.Ordinal))bytes=ExpandExtension((int)index-1,bytes);
+            }
             else{
                 if(stock.Ambiguous(key))return 2;
                 if(!stock.Find(key,out var entry))return 1;
@@ -144,11 +155,15 @@ sealed partial class Core : IDisposable {
     }
     public Dictionary<string,byte[]> Merge(string game,Review review,PackageSession packages,out int fallback,System.Threading.CancellationToken token){
         Open();files=review.Layers;session=packages;
-        stock=StockIndex.Get(game,token);
+        stock=review.Stock=StockIndex.Get(game,token);
         token.ThrowIfCancellationRequested();
-        Layer[] layers=files.Select(Index).ToArray();
+        Layer[] layers=files.Select(layer=>Index(layer.Keys)).ToArray();
         var enabled=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
-        for(int i=0;i<review.Mods.Length;i++)enabled[review.Mods[i].Id]=i+1;
+        for(int i=0;i<review.Mods.Length;i++){
+            var mod=review.Mods[i];
+            enabled[mod.Id]=i+1;
+            if(mod.HasOptions)settings.Add((uint)i+1,ModSettings.Load(mod));
+        }
         // Index non-script assets only if a manifest asks for a non-stock path.
         var resources=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
         int indexed=0;
@@ -157,6 +172,11 @@ sealed partial class Core : IDisposable {
                 var data=new byte[argument.Count];
                 Marshal.Copy(argument.Data,data,0,data.Length);
                 var key=Files.Utf.GetString(data);
+                if(kind=="config"){
+                    if(!settings.TryGetValue(layer,out var options))
+                        throw new InvalidDataException(review.Mods[(int)layer-1].Id+": missing "+ModSettings.SchemaPath);
+                    return options.Match(key)?1:0;
+                }
                 if(kind=="stock")return stock.Contains(key)?1:0;
                 if(kind=="file"){
                     if(stock.Contains(key))return 1;
@@ -178,20 +198,64 @@ sealed partial class Core : IDisposable {
                 return enabled.TryGetValue(key,out int id)&&(kind=="mod"||id<layer)?1:0;
             }catch(Exception e){error=e;return -1;}
         }
-        int rc=Symbol<Apply>("reapply_with_query")(store,1,1,layers,(uint)layers.Length,Read,IntPtr.Zero,out var report,Match);
-        if(error!=null)throw error;
+        // Only build the script index for a live bulk rule. Native layer N is
+        // visible to N's manifest, but files first introduced later are not.
+        HashSet<string> visible=null;
+        int through=0;
+        Layer previous=default;
+        int ExpandScripts(IntPtr ctx,uint layer,string pattern,int copiesOnly,Layer created,out Layer result){
+            result=default;
+            try{
+                token.ThrowIfCancellationRequested();
+                int owner=checked((int)layer-1);
+                var matches=PathPattern.Compile(pattern,review.Mods[owner].Id+" "+Packages.Manifest+": ",false);
+                IEnumerable<string> candidates;
+                if(copiesOnly!=0)candidates=files[owner].Keys.Where(Files.Script);
+                else{
+                    if(visible==null)visible=new HashSet<string>(stock.ScriptNames(token),StringComparer.Ordinal);
+                    while(through<layer)visible.UnionWith(files[through++].Keys.Where(Files.Script));
+                    for(int i=0;i<created.Count;i++){
+                        var key=Marshal.PtrToStringAnsi(Marshal.ReadIntPtr(created.Data,i*IntPtr.Size));
+                        if(Files.Script(key))visible.Add(key);
+                    }
+                    candidates=visible;
+                }
+                var keys=new List<string>();
+                foreach(string key in candidates){
+                    token.ThrowIfCancellationRequested();
+                    if(key=="set/interaction_entity/construction/placement.inc"||!matches(key))continue;
+                    keys.Add(key);
+                    if(keys.Count>4096)throw Failure(msg=>new InvalidDataException(msg),"脚本匹配超过 4096 个文件：","More than 4096 script matches: ",pattern);
+                }
+                if(previous.Data!=IntPtr.Zero){
+                    blocks.Remove(previous.Data);
+                    Marshal.FreeHGlobal(previous.Data);
+                    previous=default;
+                }
+                result=previous=Index(keys);
+                return 0;
+            }catch(Exception ex){error=ex;return -1;}
+        }
+        int rc=Symbol<Apply>("reapply_with_patterns")(store,1,1,layers,(uint)layers.Length,Read,IntPtr.Zero,out var report,Match,Index(review.Forced),ExpandScripts);
+        if(error is OperationCanceledException)throw error;
         if(rc!=0&&rc!=1){
             var text=new byte[4096];
             int n=Symbol<Diagnostic>("error_text")(store,text,(uint)text.Length);
             var detail=n>0?Encoding.UTF8.GetString(text,0,n):"";
+            if(error!=null){
+                if(!detail.Contains("extensions/"))throw error;
+                throw new InvalidDataException($"GEMCore: {rc} {detail}: {error.Message}",error);
+            }
             if(!English&&detail.Contains("register removed:"))
                 detail=detail.Replace("register removed: use patch + append (include ...) instead","已移除 register，请改用 patch + append (include ...) 指定目标文件和节点。");
-            throw new InvalidDataException(T("无法合并，请检查脚本或取消合并。","Cannot merge. Check scripts or disable merging.")+" GEMCore: "+rc+" "+detail);
+            throw Failure(msg=>new InvalidDataException(msg),"无法合并，请检查脚本或取消合并。","Cannot merge. Check scripts or disable merging."," GEMCore: "+rc+" "+detail);
         }
+        if(error!=null)throw error;
         view=Symbol<Acquire>("acquire_for")(store,1);
         if(Symbol<FallbackVisit>("native_fallbacks")(view,(ctx,layer,path)=>{
             int i=(int)layer-1;
-            if(MissionMerge.IsMi(path))review.MissionFallbacks.Add((i,path));
+            if(path.StartsWith("map/",StringComparison.Ordinal)||path.StartsWith("regex:",StringComparison.Ordinal))
+                review.MissionFallbacks.Add((i,path));
             else if(review.Paths.TryGetValue(path,out var entry))entry.NativeCopies.Add(i);
             else return -1;
             return 0;
@@ -222,7 +286,7 @@ sealed partial class Core : IDisposable {
     // Explain only conditions that can be checked against the exact inputs.
     public string Explain(Entry e,Mod[] mods,byte[] winner){
         if(stock.Ambiguous(e.Key))return T("多个原版包提供同一路径，无法确定比较基线。","Ambiguous stock package path.");
-        if(!stock.Find(e.Key,out _))return T("这是模组新增的脚本，没有原版文件可供比较。同路径按原生优先级整份覆盖。","Mod-added script with no stock copy. Native priority selects the whole file.");
+        if(!stock.Find(e.Key,out _))return Entry.FailedTip;
         if(e.Key=="set/registry/unit.reg"&&stock.Find(e.Key,out var original)){
             var token=new System.Text.RegularExpressions.Regex(@";[^\r\n]*|""(?:\\.|[^""\\])*""|[{}]");
             Dictionary<string,int> Counts(byte[] bytes){

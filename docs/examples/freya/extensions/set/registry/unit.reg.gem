@@ -1,0 +1,3 @@
+{patch
+    {append "units" {"airs_freya_radar" {vehicle_view "airs_freya_radar"}}}
+}

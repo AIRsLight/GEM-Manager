@@ -1,0 +1,13 @@
+{extension
+    {when {config "enabled"}
+        {create "/set/vision/settings_example.inc" {file "extensions/radar.inc"}}
+        {patch "/set/vision/settings_example.inc"
+            {when {all {config "mode" "fixed"} {exists "radar/rotation"}}
+                {modify "radar/rotation" {value 0}}
+            }
+            {when {config "range" ge 500}
+                {append "radar" {long_range true}}
+            }
+        }
+    }
+}

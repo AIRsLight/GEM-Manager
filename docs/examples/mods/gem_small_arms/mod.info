@@ -1,0 +1,6 @@
+{mod
+    {name "GEM 01 - 轻武器伤害 / Small Arms Damage"}
+    {desc "按各武器原值调整对人伤害。Requires GEM Manager 17.13+ with merging enabled. Adjusts human damage, not armor damage."}
+    {minGameVersion "1.069"}
+    {maxGameVersion "any"}
+}

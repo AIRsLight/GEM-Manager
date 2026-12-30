@@ -1,0 +1,14 @@
+{extension
+    {patch "/entity/-vehicle/generic/special/inf_crate_*/inf_crate_*.def"
+        {when {exists "actor/supply_ammo"}
+            {modify "actor/supply_ammo" {arg "supply" {mul $config.factor}}}
+        }
+        {when {all
+            {config "medkit"}
+            {exists "actor/extender:inventory/Box"}
+            {not {exists "actor/extender:inventory/Box/item:medkit"}}
+        }
+            {append "actor/extender:inventory/Box" {item "medkit" 1}}
+        }
+    }
+}

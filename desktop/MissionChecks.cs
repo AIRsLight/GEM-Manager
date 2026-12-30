@@ -39,15 +39,22 @@ sealed partial class MissionMerge {
             if(cache.TryGetValue(id,out var old))return old;
             if(cache.Count>=512)throw new InvalidDataException("mission dependency limit");
             var result=new Symbols();
-            Resource file;
-            if(review.Paths.TryGetValue(key,out var source)){
-                file=review.Layers[source.Last][key];result.Mods.Add(source.Last);
-            }else if(!stock.Find(key,out file))throw new InvalidDataException("missing include: "+key);
+            byte[] data;
+            int owner=-1;
+            if(!Target(key)&&review.Patch.TryGetValue(key,out var fragment)){
+                data=fragment;owner=review.Paths[key].Extensions.Single();result.Mods.Add(owner);
+            }else if(review.Paths.TryGetValue(key,out var source)){
+                data=Read(review.Layers[source.Last][key]);result.Mods.Add(source.Last);
+            }else if(stock.Find(key,out var file))data=Read(file);
+            else throw new InvalidDataException("missing include: "+key);
             void Collect(List<Block> blocks,string parent){
                 foreach(var b in blocks){
                     if(b.Rows!=null)Collect(b.Rows,b.Id);
                     else if(IsMi(b.Include)){
                         if(Target(b.Include))throw new InvalidDataException("mission imported as fragment: "+b.Include);
+                        if(owner>=0&&b.Include.StartsWith("map/",StringComparison.Ordinal)&&
+                            review.Layers[owner].TryGetValue("extensions/"+b.Include,out var child))
+                            StageFragment(owner,b.Include,child);
                         var nested=Import(b.Include,parent,active);
                         result.Includes.Add(b.Include);
                         result.Includes.UnionWith(nested.Includes);
@@ -57,7 +64,7 @@ sealed partial class MissionMerge {
                         b.Id.StartsWith("triggers:")||b.Id.StartsWith("reinforcements:")))result.Names.Add(b.Id);
                 }
             }
-            var blocks=new Parser(key,Decode(Read(file))).Fragment(scope);
+            var blocks=new Parser(key,Decode(data)).Fragment(scope);
             if(blocks.Count==0||blocks.Any(b=>b.Head.Equals(Root,StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidDataException("expected a mission fragment: "+key);
             Collect(blocks,scope);
