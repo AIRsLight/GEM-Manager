@@ -9,13 +9,13 @@ namespace GEM {
 sealed class ScriptView : Grid {
     readonly ScriptPane left=new ScriptPane(),right=new ScriptPane();
     readonly Grid bar=new Grid();
-    readonly TextBlock source=Label("#DDE7F4"),final=Label("#DDE7F4"),removed=Label("#FF9894"),added=Label("#67DEAB"),count=Label("#BDCDDF");
+    readonly TextBlock currentFile=Label("#DDE7F4"),referenceFile=Label("#DDE7F4"),removed=Label("#FF9894"),added=Label("#67DEAB"),count=Label("#BDCDDF");
     readonly Button prev=new Button(),next=new Button();
     readonly ColumnDefinition other=new ColumnDefinition();
     readonly Border separator=new Border{Background=ColorBrush("#38495E"),Width=1};
     internal int MarkedLine{get;private set;}
-    internal ScriptPane SourceEditor=>left;
-    internal ScriptPane FinalEditor=>right;
+    internal ScriptPane CurrentEditor=>left;
+    internal ScriptPane ReferenceEditor=>right;
     internal ScriptDiff Diff{get;private set;}
     int current;
     static TextBlock Label(string color)=>new TextBlock{Foreground=ColorBrush(color),VerticalAlignment=VerticalAlignment.Center,
@@ -46,7 +46,7 @@ sealed class ScriptView : Grid {
             SetColumn(header,column);bar.Children.Add(header);
             DockPanel.SetDock(total,Dock.Right);header.Children.Add(total);header.Children.Add(name);
         }
-        Header(source,removed,0);Header(final,added,2);
+        Header(currentFile,added,0);Header(referenceFile,removed,2);
         left.Scrolled+=offset=>{if(Diff!=null)right.ScrollToVerticalOffset(offset);};
         right.Scrolled+=offset=>{if(Diff!=null)left.ScrollToVerticalOffset(offset);};
         Split(false);
@@ -63,21 +63,21 @@ sealed class ScriptView : Grid {
         left.ShowLines(text,mode==3,first,marked);
         MarkedLine=left.Marked;
     }
-    public void Compare(byte[] before,byte[] after,string provider,string targetName=null){
-        Compare(new ScriptDiff(before,after),provider,targetName);
+    public void Compare(byte[] currentBytes,byte[] referenceBytes,string currentName,string referenceName){
+        Compare(new ScriptDiff(currentBytes,referenceBytes),currentName,referenceName);
     }
-    public void Compare(ScriptDiff diff,string provider,string targetName=null){
+    public void Compare(ScriptDiff diff,string currentName,string referenceName){
         MarkedLine=0;
         Split(true);
-        source.Text=provider;source.ToolTip=source.Text;
-        final.Text=targetName??T("最终结果","Final result");final.ToolTip=final.Text;
+        currentFile.Text=currentName;currentFile.ToolTip=currentName;
+        referenceFile.Text=referenceName;referenceFile.ToolTip=referenceName;
         removed.Text="− "+diff.Removed;added.Text="+ "+diff.Added;
         prev.IsEnabled=next.IsEnabled=diff.Changes.Count>0;
         Diff=diff;current=0;
         count.Text=diff.Changes.Count==0?T("内容一致","Identical"):"";
         count.ToolTip=diff.Grouped?T("部分改写密集的区段按整块显示，增删数按显示行统计。","Some dense rewrites are grouped. Counts reflect the displayed rows."):null;
-        left.ShowDiff(diff.Source,false);
-        right.ShowDiff(diff.Final,true);
+        left.ShowDiff(diff.Current,isCurrent:true);
+        right.ShowDiff(diff.Reference,isCurrent:false);
         Move(0);
     }
     internal void Move(int delta){

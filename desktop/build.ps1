@@ -10,7 +10,7 @@ $generated=Join-Path $PSScriptRoot '../build/CoreDigest.g.cs'
 $icon=Join-Path $PSScriptRoot '../build/GEMManager.ico'
 & (Join-Path $PSScriptRoot 'BuildIcon.ps1') -OutputPath $icon
 # Embed the expected SHA-256 in the manager, never load it from a sidecar at runtime.
-$metadata='[assembly: System.Reflection.AssemblyVersion("17.14.0.0")]' +
+$metadata='[assembly: System.Reflection.AssemblyVersion("17.14.1.0")]' +
     '[assembly: System.Reflection.AssemblyProduct("GEM Manager")]' +
     'namespace GEM { sealed partial class Core { const string Digest="'+$digest+'"; } }'
 [IO.File]::WriteAllText($generated,$metadata)

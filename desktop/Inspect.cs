@@ -250,7 +250,8 @@ partial class Main {
             Background=ColorBrush("#1A2430"),BorderBrush=ColorBrush("#344354"),BorderThickness=new Thickness(1),
             Padding=new Thickness(10,5,10,5),VerticalContentAlignment=VerticalAlignment.Center,HorizontalContentAlignment=HorizontalAlignment.Stretch};
         picks.Children.Add(fixedSource);
-        var arrow=new TextBlock{Text="→",FontSize=16,Foreground=ColorBrush(Dim),Margin=new Thickness(10,0,10,0)};
+        var arrow=new TextBlock{Text="←",FontSize=16,Foreground=ColorBrush(Dim),Margin=new Thickness(10,0,10,0),
+            ToolTip=T("左侧文件相对右侧对照文件的改动","Changes in the left file relative to the right file")};
         Grid.SetColumn(arrow,1);picks.Children.Add(arrow);
         var to=new ComboBox{ItemTemplate=template,MinWidth=0,Name="CompareWith"};
         Grid.SetColumn(to,2);picks.Children.Add(to);

@@ -12,7 +12,8 @@ sealed class ScriptDiff {
         public string Code;
         public bool Changed;
     }
-    public readonly List<Line> Source=new List<Line>(), Final=new List<Line>();
+    // Store rows in screen order, but describe edits from the right-hand reference to the pinned file.
+    public readonly List<Line> Current=new List<Line>(), Reference=new List<Line>();
     public readonly List<int> Changes=new List<int>();
     public int Removed,Added;
 
@@ -31,29 +32,29 @@ sealed class ScriptDiff {
     }
 
     public bool Grouped{get;private set;}
-    public ScriptDiff(byte[] a,byte[] b,CancellationToken token=default){
+    public ScriptDiff(byte[] current,byte[] reference,CancellationToken token=default){
         token.ThrowIfCancellationRequested();
-        var x=Lines(a);
-        var y=ReferenceEquals(a,b)?x:Lines(b);
+        var x=Lines(current);
+        var y=ReferenceEquals(current,reference)?x:Lines(reference);
         int l=0,r=0;
-        Source.Capacity=Final.Capacity=Math.Max(x.Length,y.Length);
+        Current.Capacity=Reference.Capacity=Math.Max(x.Length,y.Length);
         void Emit(int endX,int endY){
             if(l==endX&&r==endY)return;
-            Changes.Add(Source.Count);
-            Removed+=endX-l;Added+=endY-r;
+            Changes.Add(Current.Count);
+            Added+=endX-l;Removed+=endY-r;
             while(l<endX||r<endY){
-                if((Source.Count&1023)==0)token.ThrowIfCancellationRequested();
+                if((Current.Count&1023)==0)token.ThrowIfCancellationRequested();
                 var left=new Line{Code=l<endX?x[l]:"",Number=l<endX?l+1:0,Changed=true};
                 var right=new Line{Code=r<endY?y[r]:"",Number=r<endY?r+1:0,Changed=true};
                 if(l<endX&&r<endY)MarkDifference(ref left,ref right);
-                Source.Add(left);Final.Add(right);
+                Current.Add(left);Reference.Add(right);
                 if(l<endX)l++;
                 if(r<endY)r++;
             }
         }
         void Match(int i,int j){
             Emit(i,j);
-            Source.Add(new Line{Code=x[l],Number=l+1});Final.Add(new Line{Code=y[r],Number=r+1});
+            Current.Add(new Line{Code=x[l],Number=l+1});Reference.Add(new Line{Code=y[r],Number=r+1});
             l++;r++;
         }
         var matcher=new Matcher(x,y,token,Match);

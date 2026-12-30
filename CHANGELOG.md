@@ -1,3 +1,8 @@
+## GEM Manager v17.14.1
+
+- 修正双列对比的增删方向。以右侧文件为对照，左侧当前文件新增的行标为绿色 +，删除的行在右侧标为红色 −。同步修正行内高亮、统计和对比箭头。合并逻辑未变。
+- Fixed reversed diff markers, inline highlights, counts and arrow. The left file shows additions in green (+) relative to the right reference, which shows removals in red (−). Patch generation is unchanged.
+
 ## GEM Manager v17.14.0
 
 - 统一中文「扩展」用语，新增[四个纯扩展示例](docs/examples/README.md)。任务片段支持先展开配置再导入；同一脚本由多张地图共享。

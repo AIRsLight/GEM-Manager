@@ -93,17 +93,17 @@ sealed partial class ScriptPane : Grid {
         Reset();
         if(gutter.Marked>0)ScrollToVerticalOffset((marked-first-6)*LineGutter.Pitch);
     }
-    public void ShowDiff(List<ScriptDiff.Line> rows,bool final){
+    public void ShowDiff(List<ScriptDiff.Line> rows,bool isCurrent){
         plain=null;log=false;
         gutter.Rows=rows;gutter.Count=rows.Count;gutter.First=1;gutter.Marked=0;
-        gutter.IsFinal=final;
+        gutter.IsCurrent=isCurrent;
         Reset();
     }
     void Reset(){
         ClearSelection();cache.Clear();
         gutter.WidthOfNumbers=log?0:Math.Max(2,(gutter.First+gutter.Count-1).ToString().Length)*8+(gutter.Rows!=null||Marked>0?34:22);
         surface.Margin=new Thickness(gutter.WidthOfNumbers,0,0,0);
-        vertical.Visibility=gutter.Rows!=null&&!gutter.IsFinal?Visibility.Collapsed:Visibility.Visible;
+        vertical.Visibility=gutter.Rows!=null&&gutter.IsCurrent?Visibility.Collapsed:Visibility.Visible;
         widest=0;
         for(int i=0;i<gutter.Count;i++)widest=Math.Max(widest,LineWidth(Code(i)));
         vertical.Value=horizontal.Value=0;UpdateRange();
@@ -167,7 +167,7 @@ sealed partial class ScriptPane : Grid {
             measured=Math.Max(measured,line.Text.WidthIncludingTrailingWhitespace);
             double y=LineGutter.Top+i*LineGutter.Pitch-VerticalOffset;
             dc.PushTransform(new TranslateTransform(x,y+(LineGutter.Pitch-line.Text.Height)*.5));
-            if(line.Change!=null)dc.DrawGeometry(gutter.IsFinal?PlusBg:MinusBg,null,line.Change);
+            if(line.Change!=null)dc.DrawGeometry(gutter.IsCurrent?PlusBg:MinusBg,null,line.Change);
             DrawSelection(dc,i,line.Text);
             dc.DrawText(line.Text,new Point());
             dc.Pop();

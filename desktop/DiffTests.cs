@@ -18,14 +18,14 @@ partial class Main {
             byte[] Bytes(string[] rows)=>Files.Bytes(string.Join("\n",rows));
             void Validate(ScriptDiff diff,string[] x,string[] y){
                 int a=0,b=0,removed=0,added=0;
-                Check(diff.Source.Count==diff.Final.Count,"different heights");
-                for(int i=0;i<diff.Source.Count;i++){
-                    var l=diff.Source[i];var r=diff.Final[i];
+                Check(diff.Current.Count==diff.Reference.Count,"different heights");
+                for(int i=0;i<diff.Current.Count;i++){
+                    var l=diff.Current[i];var r=diff.Reference[i];
                     if(l.Number!=0)Check(l.Number==a+1&&l.Code==x[a++],"left line");
                     if(r.Number!=0)Check(r.Number==b+1&&r.Code==y[b++],"right line");
                     Check(l.Changed==r.Changed&&(l.Changed||l.Code==r.Code),"false match");
-                    if(l.Changed&&l.Number!=0)removed++;
-                    if(r.Changed&&r.Number!=0)added++;
+                    if(l.Changed&&l.Number!=0)added++;
+                    if(r.Changed&&r.Number!=0)removed++;
                 }
                 Check(a==x.Length&&b==y.Length&&removed==diff.Removed&&added==diff.Added,"lost lines");
             }
@@ -62,7 +62,7 @@ partial class Main {
             var rewrite=Enumerable.Range(0,9000).Select(i=>"new"+i).ToArray();
             var dense=new ScriptDiff(Bytes(repeated),Bytes(rewrite));
             Validate(dense,repeated,rewrite);
-            Check(dense.Grouped&&dense.Removed==10000&&dense.Added==9000,"bounded rewrite");
+            Check(dense.Grouped&&dense.Added==10000&&dense.Removed==9000,"bounded rewrite");
             try{new ScriptDiff(before,after,new CancellationToken(true));throw new Exception("cancellation");}
             catch(OperationCanceledException){}
             Log("Repeated lines, full rewrite and cancellation OK");
@@ -75,10 +75,10 @@ partial class Main {
         dialog.Show();
         try{
             var watch=Stopwatch.StartNew();
-            view.Compare(large,"Base","Mod");
+            view.Compare(large,"Mod","Base");
             await Dispatcher.Yield(DispatcherPriority.ApplicationIdle);
             dialog.UpdateLayout();
-            var a=view.SourceEditor;var b=view.FinalEditor;
+            var a=view.CurrentEditor;var b=view.ReferenceEditor;
             Log($"First viewport incl. WPF layout: {watch.ElapsedMilliseconds} ms; rendered rows {a.CachedRows}");
             Check(a.CachedRows>0&&a.CachedRows<100&&a.ExtentHeight>999999,"bounded initial viewport");
             void Aligned(double offset){
@@ -102,7 +102,7 @@ partial class Main {
             using(var f=File.Create(Path.Combine(folder,"large-diff.png")))enc.Save(f);
             view.Move(-1);
             Aligned(0);
-            var script=string.Join("\n",large.Source.Select(line=>line.Code));
+            var script=string.Join("\n",large.Current.Select(line=>line.Code));
             a.SelectAll();
             Check(a.SelectedText().Replace("\r\n","\n")==script,"entire diff column copied");
             view.Display(script,1);

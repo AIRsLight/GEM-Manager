@@ -110,8 +110,8 @@ partial class Main {
                     var combo=View.Child<ComboBox>(window);
                     if(view==null||view.MarkedLine==0)return;
                     var site=issue.Sites[stage==1?1:0];
-                    Check(combo?.SelectedItem==site&&view.MarkedLine==site.Line&&view.SourceEditor.FirstVisible<site.Line,"wrong definition selected");
-                    var code=view.SourceEditor.Code(site.Line-1);
+                    Check(combo?.SelectedItem==site&&view.MarkedLine==site.Line&&view.CurrentEditor.FirstVisible<site.Line,"wrong definition selected");
+                    var code=view.CurrentEditor.Code(site.Line-1);
                     Check(code.Contains(file=="macro"?"speed":site.Name),"definition line: "+code+" · "+site);
                     var panel=(DockPanel)window.Content;
                     if(stage==0){
@@ -167,7 +167,7 @@ partial class Main {
             var window=Win.OwnedWindows.Cast<Window>().FirstOrDefault();
             if(window==null)return;
             var view=View.Child<ScriptView>(window);
-            if(view!=null){view.SourceEditor.SelectAll();viewed=view.SourceEditor.SelectedText().Contains("{broken");}
+            if(view!=null){view.CurrentEditor.SelectAll();viewed=view.CurrentEditor.SelectedText().Contains("{broken");}
             if(viewed||++ticks>50){timer.Stop();window.Close();}
         };
         timer.Start();OpenFinding();timer.Stop();Check(viewed,"source preview");
@@ -370,10 +370,10 @@ partial class Main {
                         }
                         if(step==0&&code.Diff==null&&++retries<80)return;
                         window.UpdateLayout();
-                        Check(code.SourceEditor.Highlighted,"highlight "+step);
+                        Check(code.CurrentEditor.Highlighted,"highlight "+step);
                         if(step==0){
-                            Check(code.Diff!=null&&code.FinalEditor.IsVisible&&code.Diff.Changes.Count>1,"split diff");
-                            var a=code.SourceEditor;var b=code.FinalEditor;
+                            Check(code.Diff!=null&&code.ReferenceEditor.IsVisible&&code.Diff.Changes.Count>1,"split diff");
+                            var a=code.CurrentEditor;var b=code.ReferenceEditor;
                             double destination=scrollStage==1?Math.Min((code.Diff.Changes.Last()-4)*LineGutter.Pitch,a.ExtentHeight-a.ViewportHeight):
                                 scrollStage==2?240:scrollStage==3?600:0;
                             bool aligned=Math.Abs(a.VerticalOffset-b.VerticalOffset)<.1&&Math.Abs(a.VerticalOffset-destination)<.1;
@@ -388,10 +388,10 @@ partial class Main {
                         using(var f=File.Create(Path.Combine(folder,Path.GetFileName(key)+"-"+(step==0&&scrollStage==1?"last":step.ToString())+".png")))enc.Save(f);
                         if(step==0){
                             if(scrollStage++==0)code.Move(-1);
-                            else code.SourceEditor.ScrollToVerticalOffset(240);
+                            else code.CurrentEditor.ScrollToVerticalOffset(240);
                             return;
                         }
-                        Check(code.Diff==null&&!code.FinalEditor.IsVisible,"full width restored");
+                        Check(code.Diff==null&&!code.ReferenceEditor.IsVisible,"full width restored");
                         step++;
                     }catch(Exception ex){error=ex;}
                     timer.Stop();window.Close();
@@ -659,8 +659,8 @@ partial class Main {
                     var code=panel.Children.OfType<ScriptView>().Single();
                     void Verify(byte[] x,byte[] y){
                         string Normalize(byte[] bytes)=>Files.Utf.GetString(bytes).TrimStart('\uFEFF').Replace("\r\n","\n").Replace('\r','\n');
-                        check(code.Diff!=null&&string.Join("\n",code.Diff.Source.Where(r=>r.Number!=0).Select(r=>r.Code))==Normalize(x),"left bytes");
-                        check(string.Join("\n",code.Diff.Final.Where(r=>r.Number!=0).Select(r=>r.Code))==Normalize(y),"right bytes");
+                        check(code.Diff!=null&&string.Join("\n",code.Diff.Current.Where(r=>r.Number!=0).Select(r=>r.Code))==Normalize(x),"left bytes");
+                        check(string.Join("\n",code.Diff.Reference.Where(r=>r.Number!=0).Select(r=>r.Code))==Normalize(y),"right bytes");
                     }
                     bool output=selected==2;
                     var left=single?file.Read():output?pair.Final(entry):pair.Source(entry,selected);
@@ -670,7 +670,7 @@ partial class Main {
                         (single?choices.Length==1:pinned.Number==(output?"Σ":(selected+1).ToString("00"))&&
                          choices.Select(x=>x.Number).SequenceEqual(new[]{"◆"}.Concat(expected).Concat(output?Array.Empty<string>():new[]{"Σ"}))),
                          "effective scope and defaults "+name+" "+selected);
-                    check(code.Diff==null&&!code.FinalEditor.IsVisible,"full width initially");
+                    check(code.Diff==null&&!code.ReferenceEditor.IsVisible,"full width initially");
                     if(!popup){
                         Capture(panel,name+(single?"-single":selected==2?"-review":"-inspect-"+selected));
                         if(!single){b.IsDropDownOpen=true;popup=true;return;}
@@ -694,7 +694,7 @@ partial class Main {
                         }
                     }
                     picks.Children.OfType<Button>().Single(x=>x.Name=="ClearComparison").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                    check(code.Diff==null&&b.SelectedIndex<0&&!code.FinalEditor.IsVisible,"clear comparison");
+                    check(code.Diff==null&&b.SelectedIndex<0&&!code.ReferenceEditor.IsVisible,"clear comparison");
                 }catch(Exception ex){error=ex;}
                 timer.Stop();window.Close();
             };
@@ -710,20 +710,25 @@ partial class Main {
     static void CheckDiff(Action<bool,string> check){
         byte[] Bytes(string s)=>System.Text.Encoding.UTF8.GetBytes(s);
         var view=new ScriptView();
-        void Verify(string before,string after,int removed,int added){
-            view.Compare(Bytes(before),Bytes(after),"Demo");
+        void Verify(string current,string reference,int added,int removed){
+            view.Compare(Bytes(current),Bytes(reference),"Mod","Base game");
             var diff=view.Diff;
-            check(diff.Removed==removed&&diff.Added==added&&diff.Source.Count==diff.Final.Count,"diff alignment");
+            check(diff.Removed==removed&&diff.Added==added&&diff.Current.Count==diff.Reference.Count,"diff alignment");
+            check(View.Child<LineGutter>(view.CurrentEditor).IsCurrent&&!View.Child<LineGutter>(view.ReferenceEditor).IsCurrent,"diff gutter signs");
             void Side(ScriptPane editor,string original){
                 editor.SelectAll();
                 string copied=editor.SelectedText();
                 check(copied.Replace("\r\n","\n")==original.Replace("\r\n","\n"),"copy exact script without diff decorations");
             }
-            Side(view.SourceEditor,before);
-            Side(view.FinalEditor,after);
+            Side(view.CurrentEditor,current);
+            Side(view.ReferenceEditor,reference);
         }
+        const string prefix="(define \"tag\" {})\n";
+        const string mod=prefix+"\n; Standalone emergency repair only.\n(include \"mod_vehicle_internal_repair.inc\")\n\n";
+        Verify(mod,prefix,4,0);
+        Verify(prefix,mod,0,4);
         Verify("{speed 1.0}\n\nend","{speed 2.0}\n\t; added\n\nend",1,2);
-        check(view.Diff.Source[0].HighlightStart==7&&view.Diff.Final[0].HighlightEnd==8&&view.Diff.Source[1].Number==0,"changed span");
+        check(view.Diff.Current[0].HighlightStart==7&&view.Diff.Reference[0].HighlightEnd==8&&view.Diff.Current[1].Number==0,"changed span");
         Verify("a\r\nb\r\nc\r\n","a\nc\n",1,0);
         Verify("","中文\n\n",0,3);
         Verify("a\n","a\r\n",0,0);

@@ -15,7 +15,7 @@ sealed class LineGutter : FrameworkElement {
     public const double Pitch=20,Top=8;
     public double Offset,WidthOfNumbers;
     public int First,Count,Marked;
-    public bool IsFinal;
+    public bool IsCurrent;
     public List<ScriptDiff.Line> Rows;
     public LineGutter(){ClipToBounds=true;IsHitTestVisible=false;}
     protected override void OnRender(DrawingContext dc){
@@ -35,11 +35,11 @@ sealed class LineGutter : FrameworkElement {
             bool changed=Rows==null?n==Marked:Rows[i].Changed;
             Brush ink=Muted;
             if(changed){
-                ink=Rows==null?TargetInk:IsFinal?Added:Removed;
-                dc.DrawRectangle(n==0?Gap:Rows==null?Amber:IsFinal?Green:Red,null,new Rect(0,y,ActualWidth,Pitch));
+                ink=Rows==null?TargetInk:IsCurrent?Added:Removed;
+                dc.DrawRectangle(n==0?Gap:Rows==null?Amber:IsCurrent?Green:Red,null,new Rect(0,y,ActualWidth,Pitch));
                 if(n==0)continue;
                 dc.DrawRectangle(ink,null,new Rect(0,y,2,Pitch));
-                Draw(Rows==null?"›":IsFinal?"+":"−",w-7,y,ink);
+                Draw(Rows==null?"›":IsCurrent?"+":"−",w-7,y,ink);
             }
             Draw(n.ToString(),w-(Rows!=null||Marked>0?23:10),y,ink);
         }
