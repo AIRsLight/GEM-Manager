@@ -1,0 +1,7 @@
+{extension
+    {patch "/set/stuff/med/medkit"
+        {when {exists "item/preloaded"}
+            {remove "item/preloaded"}
+        }
+    }
+}

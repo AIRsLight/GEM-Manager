@@ -1,0 +1,7 @@
+{extension
+    {patch "/set/registry/unit.reg"
+        {when {not {exists "units/gem_demo_crate"}}
+            {append "units" {"gem_demo_crate" {vehicle_view "inf_crate_ger"}}}
+        }
+    }
+}

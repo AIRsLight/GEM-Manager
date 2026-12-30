@@ -4,6 +4,41 @@ using System.Linq;
 
 namespace GEM {
 static class ExampleTests {
+    public static void Basics(string game,string samples,string folder,Action<string> log){
+        // Treat each Workshop snippet as a standalone manifest in the isolated test library.
+        var root=Path.Combine(folder,"basic-examples");
+        Mod Load(string name,string recipe){
+            var dir=Directory.CreateDirectory(Path.Combine(root,"mods",name,"extensions"));
+            File.WriteAllText(Path.Combine(dir.Parent.FullName,"mod.info"),"{mod {name \""+name+"\"}}");
+            File.Copy(Path.Combine(samples,"basics",recipe+".gem"),Path.Combine(dir.FullName,"manifest.gem"));
+            return Files.Catalog(root)["local/"+name];
+        }
+        var add=Load("register","register-unit");
+        var remove=Load("remove","remove-field");
+        var modify=Load("modify","modify-field");
+        const string registry="set/registry/unit.reg",kit="set/stuff/med/medkit";
+        Review Run(params Mod[] mods)=>Review.Run(game,mods,true);
+        var combined=Run(add,remove,modify);
+        void Check(bool ok,string message){if(!ok)throw new InvalidDataException("Basic example: "+message);}
+        string Read(Review r,string key)=>Files.Utf.GetString(r.Patch[key]);
+        const string unit="{\"gem_demo_crate\" {vehicle_view \"inf_crate_ger\"}}";
+        var registered=Run(add);
+        var text=Read(registered,registry);
+        Check(registered.Patch.Count==1&&text.Contains(unit)&&
+            text.Split(new[]{"\"gem_demo_crate\""},StringSplitOptions.None).Length==2,"new unit record");
+        Check(combined.Stock.Find(kit,out var file),"stock medkit");
+        var original=Files.Utf.GetString(file.Read());
+        string Compact(string value)=>string.Concat(value.Where(c=>!char.IsWhiteSpace(c)));
+        var removed=original.Replace("{preloaded}","");
+        string Edit(string value)=>value.Replace("{mass 2}","{mass 1.5}");
+        Check(removed!=original&&Edit(original)!=original,"stock medkit fields");
+        Check(Compact(Read(Run(remove),kit))==Compact(removed),"remove only preloaded");
+        Check(Compact(Read(Run(modify),kit))==Compact(Edit(original)),"modify only mass");
+        Check(combined.Patch.Count==2&&Read(combined,registry)==text&&Compact(Read(combined,kit))==Compact(Edit(removed)),"combined edits");
+        Check(combined.Marker==Run(modify,remove,add,Load("again","register-unit"),Load("repeat","remove-field")).Marker,
+            "reverse order and duplicate guards");
+        log("Workshop snippets: registry append, remove, modify, reverse order and duplicate guards OK");
+    }
     public static void Run(string game,string samples,Action<string> log){
         void Check(bool ok,string reason){if(!ok)throw new InvalidDataException("Example: "+reason);}
         var catalog=Files.Catalog(samples);

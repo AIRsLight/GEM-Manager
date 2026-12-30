@@ -157,6 +157,7 @@ static class ExportTests {
             var dist=new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
             if(dist.Parent?.Name=="dist")dist=dist.Parent;
             var samples=Path.Combine(dist.FullName,"..","docs","examples");
+            if(Directory.Exists(Path.Combine(samples,"basics")))ExampleTests.Basics(real,samples,folder,Log);
             if(Directory.Exists(Path.Combine(samples,"mods")))ExampleTests.Run(real,Path.GetFullPath(samples),Log);
             var example=Path.GetFullPath(Path.Combine(samples,"freya"));
             if(Directory.Exists(example)&&mods.TryGetValue("local/airs_freya_radar",out var radar)&&

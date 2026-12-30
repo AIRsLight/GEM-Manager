@@ -1,6 +1,20 @@
 # 纯扩展示例 / Extension-only mods
 
-使用 **GEM Manager 17.14.0 或更高版本**。如果最新发布版低于此版本，请[从本分支构建](../../README.md)。四个示例彼此独立，不需要其他模组，也不附带原版游戏文件。
+使用 [GEM Manager 17.14.0 或更高版本](https://github.com/AIRsLight/GEM-Manager/releases/latest)。[basics/](basics/) 是三段可直接复制的工坊入门代码，[mods/](mods/) 是四个可独立启用的完整示例。
+
+## 工坊入门代码 / Workshop snippets
+
+下面每个文件都是一份完整的清单。任选一个，复制为自己模组的 `extensions/manifest.gem`，与 `mod.info` 放在同一个模组中。已有清单时，只把需要的 `{patch …}` 放在现有的 `{extension …}` 内，不要重复外层。不要直接把 `basics/` 当作模组启用。
+
+| 清单 / Manifest | 效果 / Result |
+| --- | --- |
+| [注册新单位 / Register a unit](basics/register-unit.gem) | 在 `set/registry/unit.reg` 的 `units` 中追加 `gem_demo_crate`，复用 `inf_crate_ger` 的视图。若已有同名条目则跳过。这里只登记视图映射，不会创建实体或加入购买菜单。 |
+| [删除字段 / Remove a field](basics/remove-field.gem) | 只删除原版医疗包 `set/stuff/med/medkit` 的 `{preloaded}`。用 `exists` 检查该字段，已删除时跳过。 |
+| [修改单个字段 / Modify one field](basics/modify-field.gem) | 将同一医疗包的 `item/mass` 由 `2` 设为 `1.5`。物品栏中的 `item/inventory/weight` 是另一个字段，保持原值。 |
+
+Each snippet is a complete manifest. Copy **one** to `extensions/manifest.gem` in a mod with a `mod.info`. To combine snippets, put their `patch` blocks inside a single `extension` block. Do not install `basics/` as a mod. Registration adds a unit-to-view mapping only, not an entity or purchase entry. The medkit examples remove the optional `preloaded` flag and change `mass` without changing inventory `weight`.
+
+## 完整示例 / Installable examples
 
 1. 从 [mods/](mods/) 选择示例，把整个 `gem_…` 文件夹复制到游戏的 `mods/` 下，例如 `mods/gem_conquest_hook/mod.info`。保留文件夹名和以点开头的文件。
 2. 在管理器中启用示例，打开「生成合并补丁」。在「当前排序」里点「配置」调整参数。
@@ -24,7 +38,7 @@
 
 ## English
 
-Use **GEM Manager 17.14.0+**. If the latest release is older, build this branch. Copy any complete `gem_…` directory from [mods/](mods/) into the game's `mods/` directory. Keep names and dotfiles intact. Enable the mod and **Build merge patch**, edit **Settings**, review and apply. Reapply after changing settings or load order. There are no native resources or third-party dependencies.
+Use **GEM Manager 17.14.0+**. Copy any complete `gem_…` directory from [mods/](mods/) into the game's `mods/` directory. Keep names and dotfiles intact. Enable the mod and **Build merge patch**, edit **Settings**, review and apply. Reapply after changing settings or load order. There are no native resources or third-party dependencies.
 
 1. **Small Arms Damage** adds a configurable bonus to each explicit numeric human damage argument in the selected weapon scripts, leaving armor damage alone.
 2. **Bolt-Action Rifles** changes the default range only when both values still equal 120. With `local/gem_small_arms` enabled, only that mod applies the damage bonus, in either order.

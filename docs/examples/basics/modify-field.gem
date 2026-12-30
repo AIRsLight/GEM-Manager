@@ -1,0 +1,5 @@
+{extension
+    {patch "/set/stuff/med/medkit"
+        {modify "item/mass" {value 1.5}}
+    }
+}
